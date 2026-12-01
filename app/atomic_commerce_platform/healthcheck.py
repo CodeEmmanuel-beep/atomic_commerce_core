@@ -1,23 +1,20 @@
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 import uuid
 from app.database.config import settings
 from app.utils.redis import redis_client
 
 
-async def healthcheck():
-    base_url = settings.DOMAIN_NAME
-    path = "/healthcheck"
+async def healthchecks(request: Request):
+    path = f"{settings.DOMAIN_NAME.rstrip('/')}/healthcheck"
     correlation_id = str(uuid.uuid4())
     header = {"X-Request-ID": correlation_id}
     try:
-        async with httpx.AsyncClient(
-            base_url=base_url, timeout=httpx.Timeout(5.0)
-        ) as aclient:
-            response = await aclient.get(path, headers=header)
-            response.raise_for_status()
-            await redis_client.set("healthcheck", 1, ttl=7200)
-            return response.json()
+        aclient: httpx.AsyncClient = request.app.state.httpx_client
+        response = await aclient.get(path, headers=header)
+        response.raise_for_status()
+        await redis_client.set(f"health:{settings.Resource}", 1, ex=1800)
+        return response.json()
     except httpx.TimeoutException as exc:
         raise HTTPException(status_code=504, detail="upstream_timeout") from exc
     except httpx.HTTPError as exc:
