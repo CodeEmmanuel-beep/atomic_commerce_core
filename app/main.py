@@ -25,9 +25,29 @@ from app.exceptions import (
 )
 from sqlalchemy import text
 from fastapi.exceptions import RequestValidationError
-from app.logs.logger import get_logger
+from app.utils.logger import get_logger
+from contextlib import asynccontextmanager
+import httpx
 
-app = FastAPI(title="AtomicCommerce", version="1.0")
+limits = httpx.Limits(
+    max_connections=20,
+    max_keepalive_connections=10,
+    keepalive_expiry=30.0,
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.httpx_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(5.0), limits=limits
+    )
+    try:
+        yield
+    finally:
+        await app.state.httpx_client.aclose()
+
+
+app = FastAPI(title="AtomicCommerce", version="1.0", lifespan=lifespan)
 
 
 def custom_openapi():
