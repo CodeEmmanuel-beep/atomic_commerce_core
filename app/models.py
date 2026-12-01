@@ -85,6 +85,7 @@ class ProductVariant(Base):
     product_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("product.id"), index=True
     )
+    store_id: Mapped[int] = mapped_column(Integer)
     sku: Mapped[str] = mapped_column(String, index=True)
     price: Mapped[Decimal] = mapped_column(Numeric(precision=10, scale=2))
     attributes: Mapped[dict] = mapped_column(JSONB)
@@ -128,6 +129,7 @@ class VariantImage(Base):
 class Inventory(Base):
     __tablename__ = "inventory"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    store_id: Mapped[int] = mapped_column(Integer)
     variant_id: Mapped[int] = mapped_column(Integer, ForeignKey("productvariant.id"))
     stock_quantity: Mapped[int] = mapped_column(Integer, default=0)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -227,6 +229,8 @@ class MembershipType(str, Enum):
 class Membership(Base):
     __tablename__ = "membership"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    store_id: Mapped[int] = mapped_column(Integer, index=True)
     membership_type: Mapped[MembershipType] = mapped_column(
         SQLEnum(MembershipType), default=MembershipType.Regular, index=True
     )
@@ -352,10 +356,14 @@ class SubCategory(Base):
 
 class CartItem(Base):
     __tablename__ = "cartitem"
-    id = Column(Integer, primary_key=True)
-    cart_id = Column(Integer, ForeignKey("cart.id", ondelete="CASCADE"), index=True)
-    quantity = Column(Float, default=1)
-    variant_id = Column(Integer, ForeignKey("productvariant.id"), index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cart_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cart.id", ondelete="CASCADE"), index=True
+    )
+    quantity: Mapped[float] = mapped_column(Float, default=1)
+    variant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("productvariant.id"), index=True
+    )
 
     variant = relationship("ProductVariant", back_populates="cartitems")
     cart = relationship("Cart", back_populates="cartitems")
@@ -363,13 +371,17 @@ class CartItem(Base):
 
 class Cart(Base):
     __tablename__ = "cart"
-    id = Column(Integer, primary_key=True)
-    member_id = Column(
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    store_id: Mapped[int] = mapped_column(Integer, index=True)
+    member_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("membership.id", ondelete="CASCADE"), index=True
     )
     check_out: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    total_quantity = Column(Float, default=0)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    total_quantity: Mapped[float] = mapped_column(Float, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
 
     cartitems = relationship(
         "CartItem", back_populates="cart", cascade="all, delete-orphan"
@@ -391,10 +403,11 @@ class Order(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     delivery_address_id: Mapped[int | None] = mapped_column(
         Integer,
-        ForeignKey("address.id", ondelete="SET NULL"),
         index=True,
         nullable=True,
     )
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    store_id: Mapped[int] = mapped_column(Integer)
     member_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("membership.id"), index=True, nullable=True
     )
@@ -433,18 +446,17 @@ class Order(Base):
     refunds = relationship("Refund", back_populates="order")
     orderitems = relationship("OrderItem", back_populates="order")
     membership = relationship("Membership", back_populates="orders")
-    address = relationship("Address", back_populates="orders")
 
 
 class OrderItem(Base):
     __tablename__ = "orderitem"
-    id = Column(Integer, primary_key=True)
-    order_id = Column(Integer, ForeignKey("order.id"), index=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(Integer, ForeignKey("order.id"), index=True)
     variant_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("productvariant.id"), index=True
     )
-    quantity = Column(Float, default=1)
-    price = Column(Numeric(precision=12, scale=2))
+    quantity: Mapped[float] = mapped_column(Float, default=1)
+    price: Mapped[Decimal] = mapped_column(Numeric(precision=12, scale=2))
 
     variant = relationship("ProductVariant", back_populates="orderitems")
     order = relationship("Order", back_populates="orderitems")
