@@ -1,9 +1,9 @@
 from fastapi import FastAPI, HTTPException, Request, status, Response, Depends
-import time
-from fastapi.responses import JSONResponse
-from fastapi.openapi.utils import get_openapi
+import aioboto3
 from app.database.config import settings
-from jose import jwt, JWTError, ExpiredSignatureError
+from botocore.config import Config
+import time
+from fastapi.openapi.utils import get_openapi
 from app.database.get import get_db
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.routes import (
@@ -17,7 +17,6 @@ from app.api.v1.routes import (
     sub_category,
     product_variant,
 )
-from app.utils.redis import redis_client
 from app.exceptions import (
     make_exception_handler,
     make_http_exception_handler,
@@ -29,6 +28,14 @@ from app.utils.logger import get_logger
 from contextlib import asynccontextmanager
 import httpx
 
+s3_config = Config(
+    region_name=settings.AWS_REGION,
+    max_pool_connections=25,
+    connect_timeout=5.0,
+    read_timeout=30.0,
+    retries={"max_attempts": 3, "mode": "standard"},
+)
+
 limits = httpx.Limits(
     max_connections=20,
     max_keepalive_connections=10,
@@ -38,13 +45,28 @@ limits = httpx.Limits(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.httpx_client = httpx.AsyncClient(
-        timeout=httpx.Timeout(5.0), limits=limits
-    )
     try:
+        session = aioboto3.Session()
+        s3_ctx = session.client(
+            "s3",
+            aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+            region_name=settings.AWS_REGION,
+            config=s3_config,
+        )
+        app.state.s3_ctx = s3_ctx
+        app.state.s3_client = await s3_ctx.__aenter__()
+        app.state.httpx_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(5.0), limits=limits
+        )
         yield
     finally:
-        await app.state.httpx_client.aclose()
+        httpx_c = getattr(app.state, "httpx_client", None)
+        if httpx_c is not None:
+            await httpx_c.aclose()
+        s3_ = getattr(app.state, "s3_ctx", None)
+        if s3_ is not None:
+            await s3_.__aexit__(None, None, None)
 
 
 app = FastAPI(title="AtomicCommerce", version="1.0", lifespan=lifespan)
@@ -74,103 +96,6 @@ def custom_openapi():
 
 
 app.openapi = custom_openapi
-
-PUBLIC_PREFIX_PATHS = (
-    "/auth/register",
-    "/auth/login",
-    "/websocket",
-    "/category/get_category",
-    "/product/search_product",
-    "/product/store_product",
-    "/product/view_product_images",
-    "/store_analytics/store_public_dashboard",
-    "/store/view_stores_global",
-    "/sub_category/get_sub_category",
-    "/store_replies/view_store_replies",
-    "/store_reviews/view_store_reviews",
-    "/product_replies/view_product_replies",
-    "/product_reviews/view_product_reviews",
-    "/docs",
-    "/redoc",
-    "/openapi.json",
-)
-PUBLIC_EXACT_PATHS = (
-    "/payment/webhook",
-    "/healthcheck",
-    "/",
-)
-
-
-@app.middleware("http")
-async def auth_requests(request: Request, call_next):
-    normalized_path = (
-        request.url.path if request.url.path == "/" else request.url.path.rstrip("/")
-    )
-    is_public = normalized_path in PUBLIC_EXACT_PATHS or normalized_path.startswith(
-        PUBLIC_PREFIX_PATHS
-    )
-    if not is_public:
-        auth_header = request.headers.get("Authorization")
-        if not auth_header or not auth_header.startswith("Bearer "):
-            return JSONResponse(status_code=401, content={"detail": "Missing token"})
-        parts = auth_header.split()
-        if parts[0].lower() != "bearer" or len(parts) != 2:
-            return JSONResponse(
-                status_code=401, content={"detail": "Invalid auth header"}
-            )
-        is_refresh_endpoint = normalized_path == "/auth/refresh"
-        token = parts[1]
-        try:
-            payload = jwt.decode(
-                token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
-            )
-            user_id = payload.get("user_id")
-            jti = payload.get("jti")
-            if not user_id:
-                return JSONResponse(
-                    status_code=401, content={"detail": "Not authenticated"}
-                )
-            if not jti:
-                return JSONResponse(
-                    status_code=401, content={"detail": "Invalid token payload."}
-                )
-            try:
-                async with redis_client.pipeline(transaction=False) as pipe:
-                    pipe.exists(f"banned_client:{user_id}")
-                    pipe.exists(f"blacklist:{jti}")
-                    is_banned, is_blacklist = await pipe.execute()
-            except Exception:
-                return JSONResponse(
-                    status_code=500, content={"detail": "Authentication store error"}
-                )
-            if is_banned:
-                return JSONResponse(
-                    status_code=403, content={"detail": "User is banned"}
-                )
-            if is_blacklist:
-                return JSONResponse(
-                    status_code=401, content={"detail": "User is logged out"}
-                )
-            request.state.user = payload
-            return await call_next(request)
-        except ExpiredSignatureError:
-            if is_refresh_endpoint:
-                try:
-                    request.state.user = jwt.decode(
-                        token,
-                        settings.SECRET_KEY,
-                        algorithms=[settings.ALGORITHM],
-                        options={"verify_exp": False},
-                    )
-                except JWTError:
-                    return JSONResponse(
-                        status_code=401, content={"detail": "Invalid token payload"}
-                    )
-                return await call_next(request)
-            return JSONResponse(status_code=401, content={"detail": "Token expired"})
-        except JWTError:
-            return JSONResponse(status_code=401, content={"detail": "Invalid token"})
-    return await call_next(request)
 
 
 error_logger = get_logger("middleware_error_requests")
