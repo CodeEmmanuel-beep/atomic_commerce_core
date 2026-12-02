@@ -18,3 +18,4 @@ redis
 stripe
 uuid6
 psycopg[binary]
+aioboto3==15.5.0
