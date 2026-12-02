@@ -58,7 +58,6 @@ async def store_permission(user_id, store_id, request: Request):
         "user_id": user_id,
         "store_id": store_id,
         "scope": "store:auth",
-        "audience": settings.Resource,
     }
     for attempt in range(2):
         try:
