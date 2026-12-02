@@ -1,14 +1,13 @@
 from fastapi import HTTPException, status, Response
 import uuid
 from werkzeug.utils import secure_filename
-from app.logs.logger import get_logger
+from app.utils.logger import get_logger
 from app.api.v1.schemas import (
     PaginatedMetadata,
     ProductResponse,
     StandardResponse,
     PaginatedResponse,
     CursorPaginatedResponse,
-    StoreRes,
     SingleProductResponse,
     ProductVariantResponse,
     ProductImageResponse,
@@ -34,6 +33,7 @@ from app.utils.redis import (
     product_variants_invalidation,
     product_variant_invalidation,
 )
+from app.atomic_commerce_platform.downstream_resource import store_permission
 from app.utils.helper import file_generator, upload_photo_helper, store_auth
 from app.utils.supabase_url import cleaned_up
 import re
@@ -42,36 +42,21 @@ logger = get_logger("products")
 
 
 async def create(
+    user_id,
     store_id,
-    sub_category_name,
     product_name,
     product_description,
     primary_image,
     get_supabase,
     db,
     request,
-    background_tasks,
 ):
-    user_id = await store_auth(store_id, db, request)
-    stmt = select(Store).where(Store.id == store_id, Store.is_deleted.is_(False))
-    eligible = (await db.execute(stmt)).scalar_one_or_none()
-    if not eligible:
-        logger.warning(
-            "invalid attempt to query non existent store: %s",
-            store_id,
-        )
-        raise HTTPException(status_code=404, detail="store not found")
-    if sub_category_name.strip() not in [s.strip() for s in eligible.sub_category]:
-        logger.warning("user: %s, entered an invalid sub_category", user_id)
-        raise HTTPException(
-            status_code=409,
-            detail="your store is not registered under this sub_category",
-        )
+    store = await store_permission(user_id, store_id, request)
     sub_category = (
         await db.execute(
             select(SubCategory.id).where(
-                func.trim(SubCategory.name) == sub_category_name.strip(),
-                SubCategory.category_id == eligible.category_id,
+                func.trim(SubCategory.name) == store.get("sub_category"),  # type: ignore
+                SubCategory.category_id == store.get("category_id"),  # type: ignore
             )
         )
     ).scalar_one_or_none()
@@ -100,12 +85,12 @@ async def create(
         logger.info("saved product image, uploaded by user: %s", user_id)
         primary_image = filename
         new_product = Product(
-            store_id=eligible.id,
+            store_id=store_id,
             product_name=product_name,
             primary_image=filename,
             created_by=user_id,
             product_description=product_description,
-            category_id=eligible.category_id,
+            category_id=store.get("category_id"),  # type: ignore
             sub_category_id=sub_category,
         )
         db.add(new_product)
@@ -142,7 +127,6 @@ async def create(
             )
         logger.exception("error while saving product data")
         raise HTTPException(status_code=500, detail="internal server error")
-    background_tasks.add_task(store_products_invalidation, store_id)
     logger.info("product created successfully by user %s", user_id)
     return StandardResponse(
         status="success", message="product added to shelve", data=None
@@ -178,6 +162,7 @@ async def view_product_pics(product_id, db):
 
 
 async def product_change(
+    user_id,
     store_id,
     product_id,
     primary_image,
@@ -188,7 +173,7 @@ async def product_change(
     get_supabase,
     background_tasks,
 ):
-    user_id = await store_auth(store_id, db, request)
+    await store_permission(user_id, store_id, request)
     filename = None
     old_photo = None
     has_changed = False
@@ -235,11 +220,9 @@ async def product_change(
     try:
         stmt = (
             select(Product)
-            .join(Store, Product.store_id == Store.id)
             .where(
                 Product.store_id == store_id,
                 Product.id == product_id,
-                Store.is_deleted.is_(False),
                 Product.is_deleted.is_(False),
             )
             .with_for_update()
@@ -514,8 +497,10 @@ async def search_product(seed, filters, search, search_value, page, limit, db):
     return full_response
 
 
-async def delete_one(store_id, product_id, background_task, db, request, get_supabase):
-    user_id = await store_auth(store_id, db, request)
+async def delete_one(
+    user_id, store_id, product_id, background_task, db, request, get_supabase
+):
+    await store_permission(user_id, store_id, request)
     try:
         stmt = (
             select(Product)
@@ -572,7 +557,6 @@ async def delete_one(store_id, product_id, background_task, db, request, get_sup
             )
         await db.commit()
         background_task.add_task(product_version_invalidation, product_id)
-        background_task.add_task(store_products_invalidation, store_id)
         background_task.add_task(product_variants_invalidation, product_id)
         if variant_ids:
             background_task.add_task(product_variant_invalidation, variant_ids)
