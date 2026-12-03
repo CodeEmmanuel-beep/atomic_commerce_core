@@ -19,25 +19,25 @@ from app.api.v1.schemas import (
     SingleProductResponse,
 )
 from app.services import product_service
-from app.utils.supabase_url import _supabase
+from app.utils.s3_util import get_s3_client
 from typing import Annotated
-from supabase import AsyncClient
+from typing import Any
 
 router = APIRouter(prefix="/product", tags=["Products"])
 
 DatabaseDep = Annotated[AsyncSession, Depends(get_db)]
 
-SupabaseDep = Annotated[AsyncClient, Depends(_supabase)]
+S3Dep = Annotated[Any, Depends(get_s3_client)]
 
 
 @router.post(
     "/add_product", response_model=StandardResponse, response_model_exclude_none=True
 )
 async def create_product(
+    user_id: int,
     request: Request,
     db: DatabaseDep,
-    get_supabase: SupabaseDep,
-    background_task: BackgroundTasks,
+    s3_client: S3Dep,
     store_id: int = Form(...),
     sub_category_name: str = Form(...),
     primary_image: UploadFile = File(...),
@@ -45,6 +45,7 @@ async def create_product(
     product_description: str = Form(...),
 ):
     return await product_service.create(
+        user_id=user_id,
         primary_image=primary_image,
         store_id=store_id,
         sub_category_name=sub_category_name,
@@ -52,8 +53,7 @@ async def create_product(
         product_description=product_description,
         db=db,
         request=request,
-        background_tasks=background_task,
-        get_supabase=get_supabase,
+        s3_Client=s3_client,
     )
 
 
@@ -73,7 +73,8 @@ async def product_images_list(product_id: int, db: DatabaseDep):
 async def product_change(
     request: Request,
     db: DatabaseDep,
-    get_supabase: SupabaseDep,
+    user_id: int,
+    s3_client: S3Dep,
     store_id: int,
     product_id: int,
     background_task: BackgroundTasks,
@@ -82,6 +83,7 @@ async def product_change(
     product_description: str | None = Form(None),
 ):
     return await product_service.product_change(
+        user_id=user_id,
         store_id=store_id,
         product_id=product_id,
         primary_image=primary_image,
@@ -89,7 +91,7 @@ async def product_change(
         product_description=product_description,
         db=db,
         request=request,
-        get_supabase=get_supabase,
+        s3_Client=s3_client,
         background_tasks=background_task,
     )
 
@@ -156,17 +158,19 @@ async def search(
 )
 async def delete_product(
     request: Request,
+    user_id: int,
     store_id: int,
     product_id: int,
     background_task: BackgroundTasks,
     db: DatabaseDep,
-    get_supabase: SupabaseDep,
+    s3_client: S3Dep,
 ):
     return await product_service.delete_one(
+        user_id=user_id,
         store_id=store_id,
         product_id=product_id,
         background_task=background_task,
         db=db,
         request=request,
-        get_supabase=get_supabase,
+        s3_Client=s3_client,
     )
