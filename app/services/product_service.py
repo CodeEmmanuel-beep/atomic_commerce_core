@@ -34,24 +34,43 @@ from app.utils.redis import (
     product_variant_invalidation,
 )
 from app.atomic_commerce_platform.downstream_resource import store_permission
-from app.utils.helper import file_generator, upload_photo_helper, store_auth
-from app.utils.supabase_url import cleaned_up
+from app.utils.helper import upload_photo_helper
+from app.utils.s3_util import clean_up
 import re
 
 logger = get_logger("products")
+
+
+async def _cleanup(db, s3_client, filename):
+    if filename:
+        await clean_up(
+            s3_client,
+            filename,
+            context_1="error removing orphaned product images",
+            context_2="successfully removed orphaned product images",
+        )
 
 
 async def create(
     user_id,
     store_id,
     product_name,
+    sub_category_name,
     product_description,
     primary_image,
-    get_supabase,
+    s3_Client,
     db,
     request,
 ):
     store = await store_permission(user_id, store_id, request)
+    if sub_category_name.strip() != store.get("sub_category").strip():  # type: ignore
+        logger.warning(
+            "user: %s, entered an invalid sub_category: %s, expected: %s",
+            user_id,
+            sub_category_name,
+            store.get("sub_category"),  # type: ignore
+        )
+        raise HTTPException(status_code=404, detail="sub_category not found")
     sub_category = (
         await db.execute(
             select(SubCategory.id).where(
@@ -64,25 +83,8 @@ async def create(
         logger.warning("user: %s, entered an invalid sub_category", user_id)
         raise HTTPException(status_code=404, detail="sub_category not found")
     filename = None
-    files_allowed = ("image/jpeg", "image/png", "image/webp")
-    if primary_image.content_type not in files_allowed:
-        logger.warning(
-            "user: %s, tried uploading a file with an unsupported format",
-            user_id,
-        )
-        raise HTTPException(status_code=400, detail="file format not supported")
-    filename = f"{uuid.uuid4()}_{secure_filename(primary_image.filename)}"
     try:
-        file_byte = await file_generator(primary_image, user_id)
-        client = await get_supabase.storage.from_(settings.BUCKET).upload(
-            filename, file_byte, {"content-type": primary_image.content_type}
-        )
-        if hasattr(client, "error"):
-            logger.exception("could not upload product primary image %s", client)
-            raise HTTPException(
-                status_code=500, detail="error uploading product primary image"
-            )
-        logger.info("saved product image, uploaded by user: %s", user_id)
+        filename = await upload_photo_helper(s3_Client, primary_image, user_id)
         primary_image = filename
         new_product = Product(
             store_id=store_id,
@@ -98,33 +100,18 @@ async def create(
     except HTTPException:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
-                filename,
-                context_1="error removing orphaned product image",
-                context_2="successfully removed orphaned product image",
-            )
+            await _cleanup(db, s3_Client, filename)
         raise
     except IntegrityError:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
-                filename,
-                context_1="error removing orphaned product image",
-                context_2="successfully removed orphaned product image",
-            )
+            await _cleanup(db, s3_Client, filename)
         logger.error("database error while saving product data")
         raise HTTPException(status_code=400, detail="database error")
     except Exception:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
-                filename,
-                context_1="error removing orphaned product image",
-                context_2="successfully removed orphaned product image",
-            )
+            await _cleanup(db, s3_Client, filename)
         logger.exception("error while saving product data")
         raise HTTPException(status_code=500, detail="internal server error")
     logger.info("product created successfully by user %s", user_id)
@@ -170,7 +157,7 @@ async def product_change(
     product_description,
     db,
     request,
-    get_supabase,
+    s3_Client,
     background_tasks,
 ):
     await store_permission(user_id, store_id, request)
@@ -178,45 +165,7 @@ async def product_change(
     old_photo = None
     has_changed = False
     if primary_image:
-        try:
-            allowed_types = ("image/jpeg", "image/png", "image/webp")
-            if primary_image.content_type not in allowed_types:
-                logger.warning(
-                    "user: %s, tried uploading an unsupported file in product change endpoint, file_type: %s",
-                    user_id,
-                    primary_image.content_type,
-                )
-                raise HTTPException(status_code=400, detail="file type not supported")
-            filename = f"{uuid.uuid4()}_{secure_filename(primary_image.filename)}"
-            file_byte = await file_generator(primary_image, user_id)
-            response = await get_supabase.storage.from_(settings.BUCKET).upload(
-                filename,
-                file_byte,
-                {"content-type": primary_image.content_type},
-            )
-            if hasattr(response, "error"):
-                logger.error("error updating product primary image %s", response)
-                raise HTTPException(status_code=500, detail="internal server error")
-            logger.info("updated product primary image")
-        except HTTPException:
-            if filename:
-                await cleaned_up(
-                    get_supabase,
-                    filename,
-                    context_1="error removing orphaned product images",
-                    context_2="successfully removed orphaned product images",
-                )
-            raise
-        except Exception:
-            if filename:
-                await cleaned_up(
-                    get_supabase,
-                    filename,
-                    context_1="error removing orphaned product images",
-                    context_2="successfully removed orphaned product images",
-                )
-            logger.exception("error updating product images")
-            raise HTTPException(status_code=500, detail="error saving product image")
+        filename = await upload_photo_helper(s3_Client, primary_image, user_id)
     try:
         stmt = (
             select(Product)
@@ -253,8 +202,8 @@ async def product_change(
         product.updated_by = user_id
         await db.commit()
         if old_photo:
-            await cleaned_up(
-                get_supabase,
+            await clean_up(
+                s3_Client,
                 old_photo,
                 context_1="error removing orphaned product images",
                 context_2="successfully removed orphaned product images",
@@ -263,33 +212,18 @@ async def product_change(
     except HTTPException:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
-                filename,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
-            )
+            await _cleanup(db, s3_Client, filename)
         raise
     except IntegrityError:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
-                filename,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
-            )
+            await _cleanup(db, s3_Client, filename)
         logger.error("database error occurred while updating product data")
         raise HTTPException(status_code=400, detail="database error")
     except Exception:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
-                filename,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
-            )
+            await _cleanup(db, s3_Client, filename)
         logger.exception("error occurred while updating product data")
         raise HTTPException(status_code=500, detail="internal server error")
     background_tasks.add_task(product_version_invalidation, product_id)
@@ -498,7 +432,7 @@ async def search_product(seed, filters, search, search_value, page, limit, db):
 
 
 async def delete_one(
-    user_id, store_id, product_id, background_task, db, request, get_supabase
+    user_id, store_id, product_id, background_task, db, request, s3_Client
 ):
     await store_permission(user_id, store_id, request)
     try:
@@ -562,8 +496,8 @@ async def delete_one(
             background_task.add_task(product_variant_invalidation, variant_ids)
         if files_to_delete:
             background_task.add_task(
-                cleaned_up,
-                get_supabase,
+                clean_up,
+                s3_Client,
                 files_to_delete,
                 context_1="error removing orphaned product images",
                 context_2="successfully removed orphaned product images",
