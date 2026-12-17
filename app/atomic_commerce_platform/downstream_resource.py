@@ -5,8 +5,11 @@ from app.utils.redis import redis_client
 import orjson
 import uuid
 import asyncio
-from app.atomic_commerce_platform.healthcheck import healthchecks
-from app.atomic_commerce_platform.token_mint import oauth_route
+from atomic_commerce_platform.healthcheck import healthchecks
+from atomic_commerce_platform.token_mint import oauth_route
+from utils.logger import structured_logger
+
+logger = structured_logger("resource_server")
 
 COMPARE_AND_DELETE = """if redis.call("get", KEYS[1])==ARGV[1] then
                     return redis.call("del", KEYS[1])
@@ -18,29 +21,53 @@ COMPARE_AND_DELETE = """if redis.call("get", KEYS[1])==ARGV[1] then
 async def get_token(lock_key, lock_id, cache_key, request):
     acquired = await redis_client.set(lock_key, lock_id, nx=True, ex=10)
     if acquired:
+        logger.info(
+            "token lock acquired",
+            extra={"lock_key": lock_key, "cache_key": cache_key},
+        )
         try:
             raw = await redis_client.get(cache_key)
             if raw is not None:
+                logger.info(
+                    "token cache hit inside lock", extra={"cache_key": cache_key}
+                )
                 data = orjson.loads(raw)
             else:
+                logger.info(
+                    "token cache miss; minting new token",
+                    extra={"cache_key": cache_key},
+                )
                 data = await oauth_route(request)
         finally:
             await redis_client.eval(COMPARE_AND_DELETE, 1, lock_key, lock_id)
     else:
+        logger.info(
+            "waiting for token lock",
+            extra={"lock_key": lock_key, "cache_key": cache_key},
+        )
         data = None
-        for _ in range(10):
+        for attempt in range(60):
             await asyncio.sleep(0.05)
             raw = await redis_client.get(cache_key)
             if raw is not None:
+                logger.info(
+                    "token populated while waiting",
+                    extra={"cache_key": cache_key, "wait_attempts": attempt + 1},
+                )
                 data = orjson.loads(raw)
                 break
         if data is None:
+            logger.error(
+                "token lock wait timeout",
+                extra={"lock_key": lock_key, "cache_key": cache_key},
+            )
             raise HTTPException(status_code=504, detail="token_lock_timeout")
     return data
 
 
 async def store_permission(user_id, store_id, request: Request):
-    if not await redis_client.exists(f"health:{settings.Resource}"):
+    health_check = await redis_client.get(f"health:{settings.Resource}")
+    if health_check not in (b"1", "1"):
         await healthchecks(request)
     access_token = None
     cache_key = f"token:{settings.Source}:{settings.Resource}"
@@ -48,29 +75,48 @@ async def store_permission(user_id, store_id, request: Request):
     lock_key = f"lock:{settings.Source}:{settings.Resource}"
     lock_id = str(uuid.uuid4())
     if raw is None:
+        logger.info("token cache miss", extra={"cache_key": cache_key})
         data = await get_token(lock_key, lock_id, cache_key, request)
     else:
+        logger.info("token cache hit", extra={"cache_key": cache_key})
         data = orjson.loads(raw)
     access_token = data.get("access_token")
     if not access_token:
+        logger.error("missing access_token in payload", extra={"cache_key": cache_key})
         raise HTTPException(status_code=502, detail="missing_access_token")
     payload = {
         "user_id": user_id,
         "store_id": store_id,
-        "scope": "store:auth",
     }
     for attempt in range(2):
         try:
             headers = {"Authorization": f"Bearer {access_token}"}
             aclient: httpx.AsyncClient = request.app.state.httpx_client
-            response = await aclient.post(
-                f"{settings.DOMAIN_NAME.rstrip('/')}/{settings.InternalStoreAuth}",
-                data=payload,
+            response = await aclient.get(
+                settings.InternalStoreAuth,
+                params=payload,
                 headers=headers,
             )
             response.raise_for_status()
+            logger.info(
+                "store permission check succeeded",
+                extra={
+                    "user_id": user_id,
+                    "store_id": store_id,
+                    "attempt": attempt + 1,
+                },
+            )
             return response.json()
         except httpx.TimeoutException as exc:
+            logger.error(
+                "store permission upstream timeout",
+                extra={
+                    "user_id": user_id,
+                    "store_id": store_id,
+                    "attempt": attempt + 1,
+                    "exception": str(exc),
+                },
+            )
             raise HTTPException(status_code=504, detail="upstream_timeout") from exc
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
@@ -96,9 +142,27 @@ async def store_permission(user_id, store_id, request: Request):
                 if not access_token:
                     raise HTTPException(status_code=502, detail="token_refresh_failed")
                 continue
+            logger.error(
+                "store permission upstream bad status",
+                extra={
+                    "user_id": user_id,
+                    "store_id": store_id,
+                    "status_code": status,
+                    "attempt": attempt + 1,
+                },
+            )
             raise HTTPException(
                 status_code=502,
                 detail=f"upstream_bad_status_{exc.response.status_code}",
             ) from exc
         except httpx.HTTPError as exc:
+            logger.error(
+                "store permission upstream unreachable",
+                extra={
+                    "user_id": user_id,
+                    "store_id": store_id,
+                    "attempt": attempt + 1,
+                    "exception": str(exc),
+                },
+            )
             raise HTTPException(status_code=502, detail="upstream_unreachable") from exc
