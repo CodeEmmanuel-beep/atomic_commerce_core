@@ -2,20 +2,67 @@ import httpx
 from fastapi import HTTPException, Request
 import uuid
 from app.database.config import settings
+from utils.logger import structured_logger
 from app.utils.redis import redis_client
+
+logger = structured_logger("m2m_healthcheck")
 
 
 async def healthchecks(request: Request):
     path = f"{settings.DOMAIN_NAME.rstrip('/')}/healthcheck"
     correlation_id = str(uuid.uuid4())
     header = {"X-Request-ID": correlation_id}
+    cache_key = f"health:{settings.Resource}"
     try:
         aclient: httpx.AsyncClient = request.app.state.httpx_client
         response = await aclient.get(path, headers=header)
         response.raise_for_status()
-        await redis_client.set(f"health:{settings.Resource}", 1, ex=1800)
+        await redis_client.set(cache_key, 1, ex=900)
+        logger.info(
+            "upstream healthcheck passed",
+            extra={
+                "path": path,
+                "resource": settings.Resource,
+                "correlation_id": correlation_id,
+            },
+        )
         return response.json()
     except httpx.TimeoutException as exc:
+        await redis_client.set(cache_key, 0, ex=30)
+        logger.error(
+            "upstream healthcheck timeout",
+            extra={
+                "path": path,
+                "resource": settings.Resource,
+                "correlation_id": correlation_id,
+                "exception": str(exc),
+            },
+        )
         raise HTTPException(status_code=504, detail="upstream_timeout") from exc
+    except httpx.HTTPStatusError as exc:
+        await redis_client.set(cache_key, 0, ex=30)
+        logger.error(
+            "upstream healthcheck bad status",
+            extra={
+                "path": path,
+                "resource": settings.Resource,
+                "status_code": exc.response.status_code,
+                "correlation_id": correlation_id,
+            },
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=f"upstream_bad_status_{exc.response.status_code}",
+        ) from exc
     except httpx.HTTPError as exc:
+        await redis_client.set(cache_key, 0, ex=30)
+        logger.error(
+            "upstream healthcheck unreachable",
+            extra={
+                "path": path,
+                "resource": settings.Resource,
+                "correlation_id": correlation_id,
+                "exception": str(exc),
+            },
+        )
         raise HTTPException(status_code=502, detail="upstream_unreachable") from exc
