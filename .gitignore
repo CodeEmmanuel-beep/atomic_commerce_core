@@ -1,6 +1,6 @@
 .env
 .vscode
-ac_core_venv
+.venv_core
 pycache
 __pycache__
 /pycache
