@@ -3,20 +3,32 @@ from fastapi import HTTPException, Request
 from app.database.config import settings
 from app.utils.redis import redis_client
 import orjson
+from utils.logger import structured_logger
+
+logger = structured_logger("token_mint")
 
 
 async def oauth_route(request: Request):
-    path = f"{settings.DOMAIN_NAME.rstrip('/')}/token_issuer"
+    client_ip = request.client.host if request.client else "unknown"
+    path = f"{settings.DOMAIN_NAME.rstrip('/')}/platform_auth/issuer"
     payload = {
         "grant_type": settings.ClientCredential,
-        "client_id": settings.Source,
         "audience": settings.Resource,
-        "client_secret": settings.ClientSecret,
         "scope": "store:auth",
     }
     try:
         aclient: httpx.AsyncClient = request.app.state.httpx_client
-        response = await aclient.post(path, json=payload)
+        auth = httpx.BasicAuth(settings.Source, settings.ClientSecret)
+        logger.info(
+            "requesting oauth token",
+            extra={
+                "path": path,
+                "source": settings.Source,
+                "audience": settings.Resource,
+                "client_ip": client_ip,
+            },
+        )
+        response = await aclient.post(path, data=payload, auth=auth)
         response.raise_for_status()
         data = response.json()
         raw_ttl = data.get("expires_in")
@@ -24,13 +36,52 @@ async def oauth_route(request: Request):
         await redis_client.set(
             f"token:{settings.Source}:{settings.Resource}", orjson.dumps(data), ex=ttl
         )
+        logger.info(
+            "oauth token issued and cached",
+            extra={
+                "source": settings.Source,
+                "audience": settings.Resource,
+                "ttl": ttl,
+                "client_ip": client_ip,
+            },
+        )
         return data
     except httpx.TimeoutException as exc:
+        logger.error(
+            "oauth upstream timeout",
+            extra={
+                "path": path,
+                "source": settings.Source,
+                "audience": settings.Resource,
+                "client_ip": client_ip,
+                "exception": str(exc),
+            },
+        )
         raise HTTPException(status_code=504, detail="upstream_timeout") from exc
     except httpx.HTTPStatusError as exc:
+        logger.error(
+            "oauth upstream bad status",
+            extra={
+                "path": path,
+                "status_code": exc.response.status_code,
+                "source": settings.Source,
+                "audience": settings.Resource,
+                "client_ip": client_ip,
+            },
+        )
         raise HTTPException(
             status_code=502,
             detail=f"upstream_bad_status_{exc.response.status_code}",
         ) from exc
     except httpx.HTTPError as exc:
+        logger.error(
+            "oauth upstream unreachable",
+            extra={
+                "path": path,
+                "source": settings.Source,
+                "audience": settings.Resource,
+                "client_ip": client_ip,
+                "exception": str(exc),
+            },
+        )
         raise HTTPException(status_code=502, detail="upstream_unreachable") from exc
