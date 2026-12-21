@@ -1,33 +1,37 @@
-# 1. The Heavy Stuff (RAM/Storage Hogs)
+# Virtual environments
 .venv/
+.venv*/
 venv/
 env/
+*.venv/
 bin/
 lib/
 share/
 
-# 2. Python "Trash" (Source of Silent Bugs)
+# Python caches & test artifacts
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
 
-# 3. Environment & Secrets (Security Guard)
+# Secrets & local env
 .env
 .env.*
 !.env.example
 
-# 4. OS/IDE Bloat
+# VCS & IDE
 .git/
 .gitignore
 .vscode/
 .idea/
 .DS_Store
 
-# 5. Docker files (Don't copy the builder into itself)
-Dockerfile
-docker-compose.yml
+# Build context files
+Dockerfile*
+docker-compose*.yml
 .dockerignore
