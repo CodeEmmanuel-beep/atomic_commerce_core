@@ -3,7 +3,8 @@ from fastapi import HTTPException, Request
 from app.database.config import settings
 from app.utils.redis import redis_client
 import orjson
-from utils.logger import structured_logger
+import time
+from app.utils.logger import structured_logger
 
 logger = structured_logger("token_mint")
 
@@ -17,6 +18,7 @@ async def oauth_route(request: Request):
         "scope": "store:auth",
     }
     try:
+        start = time.perf_counter()
         aclient: httpx.AsyncClient = request.app.state.httpx_client
         auth = httpx.BasicAuth(settings.Source, settings.ClientSecret)
         logger.info(
@@ -36,9 +38,11 @@ async def oauth_route(request: Request):
         await redis_client.set(
             f"token:{settings.Source}:{settings.Resource}", orjson.dumps(data), ex=ttl
         )
+        elapsed = time.perf_counter() - start
         logger.info(
             "oauth token issued and cached",
             extra={
+                "duration_ms": round(elapsed * 1000, 2),
                 "source": settings.Source,
                 "audience": settings.Resource,
                 "ttl": ttl,
