@@ -4,10 +4,11 @@ from app.database.config import settings
 from app.utils.redis import redis_client
 import orjson
 import uuid
+import time
 import asyncio
-from atomic_commerce_platform.healthcheck import healthchecks
-from atomic_commerce_platform.token_mint import oauth_route
-from utils.logger import structured_logger
+from app.atomic_commerce_platform.healthcheck import healthchecks
+from app.atomic_commerce_platform.token_mint import oauth_route
+from app.utils.logger import structured_logger
 
 logger = structured_logger("resource_server")
 
@@ -37,7 +38,13 @@ async def get_token(lock_key, lock_id, cache_key, request):
                     "token cache miss; minting new token",
                     extra={"cache_key": cache_key},
                 )
+                start = time.perf_counter()
                 data = await oauth_route(request)
+                elapsed = time.perf_counter() - start
+                logger.info(
+                    "new token minted",
+                    extra={"duration_ms": round(elapsed * 1000, 2)},
+                )
         finally:
             await redis_client.eval(COMPARE_AND_DELETE, 1, lock_key, lock_id)
     else:
@@ -90,6 +97,7 @@ async def store_permission(user_id, store_id, request: Request):
     }
     for attempt in range(2):
         try:
+            start = time.perf_counter()
             headers = {"Authorization": f"Bearer {access_token}"}
             aclient: httpx.AsyncClient = request.app.state.httpx_client
             response = await aclient.get(
@@ -98,9 +106,11 @@ async def store_permission(user_id, store_id, request: Request):
                 headers=headers,
             )
             response.raise_for_status()
+            elapsed = time.perf_counter() - start
             logger.info(
                 "store permission check succeeded",
                 extra={
+                    "duration_ms": round(elapsed * 1000, 2),
                     "user_id": user_id,
                     "store_id": store_id,
                     "attempt": attempt + 1,
