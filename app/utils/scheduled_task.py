@@ -11,7 +11,7 @@ from app.database.async_config import AsyncSessionLocal, engine
 from sqlalchemy import select, or_, cast, String
 from sqlalchemy.orm import selectinload
 from datetime import timedelta, datetime, timezone
-from app.logs.logger import get_logger
+from app.utils.logger import get_logger
 import asyncio
 from app.utils.helper import restore_inventory
 from celery.signals import worker_process_init
