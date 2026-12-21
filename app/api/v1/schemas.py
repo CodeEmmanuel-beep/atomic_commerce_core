@@ -8,7 +8,6 @@ from pydantic import (
 )
 from typing import TypeVar, Generic, Any
 from datetime import datetime
-from app.utils.supabase_url import get_public_url
 from decimal import Decimal
 from enum import Enum
 import uuid
