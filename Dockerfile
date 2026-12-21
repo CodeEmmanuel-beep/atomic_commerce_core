@@ -38,6 +38,9 @@ COPY --from=builder /opt/venv /opt/venv
 
 COPY --chown=appuser:appgroup . /app
 
+RUN mkdir -p /app/logs \
+    && chown -R appuser:appgroup /app/logs
+    
 USER appuser
 
 EXPOSE 8000
