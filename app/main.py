@@ -69,7 +69,14 @@ async def lifespan(app: FastAPI):
             await s3_.__aexit__(None, None, None)
 
 
-app = FastAPI(title="AtomicCommerce", version="1.0", lifespan=lifespan)
+app = FastAPI(
+    title="AtomicCommerce",
+    docs_url="/core/docs",
+    redoc_url="/core/redoc",
+    openapi_url="/core/openapi.json",
+    version="1.0",
+    lifespan=lifespan,
+)
 
 
 def custom_openapi():
@@ -77,7 +84,7 @@ def custom_openapi():
         return app.openapi_schema
 
     openapi_schema = get_openapi(
-        title="AtomicCommerce Backend",
+        title="AtomicCommerce Core Backend",
         version="1.0.0",
         description="API Documentation with JWT Bearer Authentication",
         routes=app.routes,
@@ -137,7 +144,7 @@ async def healthcheck(response: Response, db: AsyncSession = Depends(get_db)):
 @app.get("/", include_in_schema=False)
 def home():
     return {
-        "message": "Welcome to Emmanuel's E-Commerce API. Append /docs to the existing url address to explore the endpoints"
+        "message": "Welcome to Emmanuel's E-Commerce Core API. Append /docs to the existing url address to explore the endpoints"
     }
 
 
