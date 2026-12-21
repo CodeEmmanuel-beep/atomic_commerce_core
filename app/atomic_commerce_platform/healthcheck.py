@@ -1,8 +1,9 @@
 import httpx
 from fastapi import HTTPException, Request
 import uuid
+import time
 from app.database.config import settings
-from utils.logger import structured_logger
+from app.utils.logger import structured_logger
 from app.utils.redis import redis_client
 
 logger = structured_logger("m2m_healthcheck")
@@ -14,13 +15,16 @@ async def healthchecks(request: Request):
     header = {"X-Request-ID": correlation_id}
     cache_key = f"health:{settings.Resource}"
     try:
+        start = time.perf_counter()
         aclient: httpx.AsyncClient = request.app.state.httpx_client
         response = await aclient.get(path, headers=header)
         response.raise_for_status()
         await redis_client.set(cache_key, 1, ex=900)
+        elapsed = time.perf_counter() - start
         logger.info(
             "upstream healthcheck passed",
             extra={
+                "duration_ms": round(elapsed * 1000, 2),
                 "path": path,
                 "resource": settings.Resource,
                 "correlation_id": correlation_id,
