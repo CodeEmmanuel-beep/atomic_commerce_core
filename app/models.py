@@ -76,7 +76,6 @@ class Product(Base):
     productvariants = relationship("ProductVariant", back_populates="product")
     category = relationship("Category", back_populates="products")
     sub_category = relationship("SubCategory", back_populates="products")
-    notifications = relationship("Notification", back_populates="product")
 
 
 class ProductVariant(Base):
@@ -109,7 +108,6 @@ class ProductVariant(Base):
     orderitems = relationship("OrderItem", back_populates="variant")
     inventory = relationship("Inventory", back_populates="variant", uselist=False)
     vimage = relationship("VariantImage", back_populates="variant")
-    notifications = relationship("Notification", back_populates="productvariant")
 
 
 class VariantImage(Base):
