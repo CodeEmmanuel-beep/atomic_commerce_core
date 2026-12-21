@@ -127,6 +127,54 @@ async def upload_photo_helper(s3_client, photo, user_id):
         raise HTTPException(status_code=500, detail="CRITICAL STORAGE ERROR")
 
 
+async def view_performance_helper(
+    slug,
+    context,
+    db,
+    request,
+    context_1: str | None = None,
+    context_2: str | None = None,
+):
+    user_id = unique_id(request)
+    if not user_id:
+        logger.warning(f"unauthorized attempt at the {context} endpoint")
+        raise HTTPException(status_code=401, detail="unauthorized access")
+    row = (
+        await db.execute(
+            select(
+                Store,
+                exists().where(
+                    store_owners.c.users_id == user_id,
+                    store_owners.c.stores_id == Store.id,
+                ),
+            ).where(
+                Store.slug == slug,
+                Store.approved.is_(True),
+            )
+        )
+    ).fetchone()
+    target_store, is_owner = row or (None, None)
+    if not target_store or not is_owner:
+        logger.warning(
+            "user %s attempted to access %s for store %s without permission or store not found",
+            user_id,
+            context,
+            slug,
+        )
+        raise HTTPException(status_code=403, detail="restricted access")
+    if context_1 and context_2:
+        cache_key = f"{slug}:{context}:{context_1}:{context_2}"
+    elif context_1:
+        cache_key = f"{slug}:{context}:{context_1}"
+    else:
+        cache_key = f"{context}:{slug}"
+    cached_data = await cache(cache_key)
+    if cached_data:
+        logger.info(f"cache hit at the {context} endpoint for store: %s", slug)
+        return cached_data
+    return cache_key, target_store
+
+
 def store_inventory(store_id, inventory_id: int | None = None):
     base_filter = [
         Inventory.store_id == store_id,
