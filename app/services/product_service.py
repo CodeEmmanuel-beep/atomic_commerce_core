@@ -63,7 +63,11 @@ async def create(
     request,
 ):
     store = await store_permission(user_id, store_id, request)
-    if sub_category_name.strip() != store.get("sub_category").strip():  # type: ignore
+    sub_categories = store.get("sub_category") or []
+    allowed_sub_categories = {
+        s.strip().lower() for s in sub_categories if isinstance(s, str)
+    }
+    if sub_category_name.strip().lower() not in allowed_sub_categories:
         logger.warning(
             "user: %s, entered an invalid sub_category: %s, expected: %s",
             user_id,
@@ -74,7 +78,7 @@ async def create(
     sub_category = (
         await db.execute(
             select(SubCategory.id).where(
-                func.trim(SubCategory.name) == store.get("sub_category"),  # type: ignore
+                func.trim(SubCategory.name) == sub_category_name,  # type: ignore
                 SubCategory.category_id == store.get("category_id"),  # type: ignore
             )
         )
@@ -102,11 +106,11 @@ async def create(
         if filename:
             await _cleanup(db, s3_Client, filename)
         raise
-    except IntegrityError:
+    except IntegrityError as e:
         await db.rollback()
         if filename:
             await _cleanup(db, s3_Client, filename)
-        logger.error("database error while saving product data")
+        logger.error("database error while saving product data:  %s", str(e))
         raise HTTPException(status_code=400, detail="database error")
     except Exception:
         await db.rollback()
