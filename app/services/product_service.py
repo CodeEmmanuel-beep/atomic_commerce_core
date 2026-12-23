@@ -1,6 +1,4 @@
 from fastapi import HTTPException, status, Response
-import uuid
-from werkzeug.utils import secure_filename
 from app.utils.logger import get_logger
 from app.api.v1.schemas import (
     PaginatedMetadata,
@@ -12,7 +10,6 @@ from app.api.v1.schemas import (
     ProductVariantResponse,
     ProductImageResponse,
 )
-from app.database.config import settings
 from app.models import (
     Product,
     Category,
@@ -22,7 +19,7 @@ from app.models import (
     VariantImage,
 )
 from sqlalchemy import select, func, cast, update, String, delete
-from sqlalchemy.orm import selectinload, joinedload
+from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timezone
 from app.utils.redis import (
@@ -33,15 +30,18 @@ from app.utils.redis import (
     product_variants_invalidation,
     product_variant_invalidation,
 )
-from app.atomic_commerce_platform.downstream_resource import store_permission
-from app.utils.helper import upload_photo_helper
+from app.atomic_commerce_platform.downstream_resource import (
+    store_permission,
+    store_exist,
+)
+from app.utils.helper import upload_photo_helper, unique_id
 from app.utils.s3_util import clean_up
 import re
 
 logger = get_logger("products")
 
 
-async def _cleanup(db, s3_client, filename):
+async def _cleanup(s3_client, filename):
     if filename:
         await clean_up(
             s3_client,
@@ -52,7 +52,6 @@ async def _cleanup(db, s3_client, filename):
 
 
 async def create(
-    user_id,
     store_id,
     product_name,
     sub_category_name,
@@ -61,9 +60,11 @@ async def create(
     s3_Client,
     db,
     request,
+    redis_client,
 ):
-    store = await store_permission(user_id, store_id, request)
-    sub_categories = store.get("sub_category") or []
+    user_id = unique_id(request)
+    store = await store_permission(user_id, store_id, request, redis_client)
+    sub_categories = store.get("sub_category") or []  # type: ignore
     allowed_sub_categories = {
         s.strip().lower() for s in sub_categories if isinstance(s, str)
     }
@@ -104,18 +105,18 @@ async def create(
     except HTTPException:
         await db.rollback()
         if filename:
-            await _cleanup(db, s3_Client, filename)
+            await _cleanup(s3_Client, filename)
         raise
-    except IntegrityError as e:
+    except IntegrityError:
         await db.rollback()
         if filename:
-            await _cleanup(db, s3_Client, filename)
-        logger.error("database error while saving product data:  %s", str(e))
+            await _cleanup(s3_Client, filename)
+        logger.error("database error while saving product data")
         raise HTTPException(status_code=400, detail="database error")
     except Exception:
         await db.rollback()
         if filename:
-            await _cleanup(db, s3_Client, filename)
+            await _cleanup(s3_Client, filename)
         logger.exception("error while saving product data")
         raise HTTPException(status_code=500, detail="internal server error")
     logger.info("product created successfully by user %s", user_id)
@@ -124,9 +125,9 @@ async def create(
     )
 
 
-async def view_product_pics(product_id, db):
+async def view_product_pics(product_id, db, request):
     cache_key = f"product_image:{product_id}"
-    product_image_cache = await cache(cache_key)
+    product_image_cache = await cache(key=cache_key, request=request)
     if product_image_cache:
         logger.info("Cache hit for product_images")
         return StandardResponse(**product_image_cache)
@@ -148,12 +149,11 @@ async def view_product_pics(product_id, db):
         raise HTTPException(status_code=404, detail="product images not found")
     data = [ProductImageResponse.model_validate(p) for p in p_image]
     response = StandardResponse(status="success", message="product_images", data=data)
-    await cached(cache_key, response, ttl=600)
+    await cached(key=cache_key, data=response, request=request, ttl=600)
     return response
 
 
 async def product_change(
-    user_id,
     store_id,
     product_id,
     primary_image,
@@ -163,8 +163,10 @@ async def product_change(
     request,
     s3_Client,
     background_tasks,
+    redis_client,
 ):
-    await store_permission(user_id, store_id, request)
+    user_id = unique_id(request)
+    await store_permission(user_id, store_id, request, redis_client)
     filename = None
     old_photo = None
     has_changed = False
@@ -206,28 +208,23 @@ async def product_change(
         product.updated_by = user_id
         await db.commit()
         if old_photo:
-            await clean_up(
-                s3_Client,
-                old_photo,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
-            )
+            await _cleanup(s3_Client, old_photo)
         logger.info("successfully updated product data")
     except HTTPException:
         await db.rollback()
         if filename:
-            await _cleanup(db, s3_Client, filename)
+            await _cleanup(s3_Client, filename)
         raise
     except IntegrityError:
         await db.rollback()
         if filename:
-            await _cleanup(db, s3_Client, filename)
+            await _cleanup(s3_Client, filename)
         logger.error("database error occurred while updating product data")
         raise HTTPException(status_code=400, detail="database error")
     except Exception:
         await db.rollback()
         if filename:
-            await _cleanup(db, s3_Client, filename)
+            await _cleanup(s3_Client, filename)
         logger.exception("error occurred while updating product data")
         raise HTTPException(status_code=500, detail="internal server error")
     background_tasks.add_task(product_version_invalidation, product_id)
@@ -237,31 +234,24 @@ async def product_change(
     )
 
 
-async def store_product(
-    db,
-    store_id,
-    product_id,
-):
-    version = await cache_version(f"product_key:{product_id}")
+async def store_product(db, store_id, product_id, request, redis_client):
+    await store_exist(store_id, request, redis_client)
+    version = await cache_version(key=f"product_key:{product_id}", request=request)
     cache_key = f"product:{version}:{store_id}:{product_id}"
-    product_cache = await cache(cache_key)
+    product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for product %s in store: %s", product_id, store_id)
         return StandardResponse(**product_cache)
     stmt = (
         select(Product)
-        .join(Store, Product.store_id == Store.id)
         .options(
-            selectinload(Product.store),
             selectinload(Product.productvariants).selectinload(
                 ProductVariant.inventory
             ),
         )
         .where(
             Product.is_deleted.is_(False),
-            Store.id == store_id,
-            Store.approved.is_(True),
-            Store.is_deleted.is_(False),
+            Product.store_id == store_id,
             Product.id == product_id,
         )
     )
@@ -278,7 +268,7 @@ async def store_product(
     full_response = StandardResponse(
         status="success", message="product data", data=data
     )
-    await cached(cache_key, full_response, ttl=7200)
+    await cached(key=cache_key, data=full_response, request=request, ttl=7200)
     logger.info(
         "product %s of store %s fetched successfully",
         product_id,
@@ -287,28 +277,17 @@ async def store_product(
     return full_response
 
 
-async def list_store_products(
-    db,
-    store_id,
-    cursor_id,
-    limit,
-):
-    version = await cache_version(f"store_product_key:{store_id}")
+async def list_store_products(db, store_id, cursor_id, limit, request, redis_client):
+    await store_exist(store_id, request, redis_client)
+    version = await cache_version(key=f"store_product_key:{store_id}", request=request)
     cache_key = f"store_product:{version}:{store_id}:{cursor_id}:{limit}"
-    product_cache = await cache(cache_key)
+    product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for products in store: %s", store_id)
         return StandardResponse(**product_cache)
     stmt = (
         select(Product)
-        .join(Store, Product.store_id == Store.id)
-        .options(joinedload(Product.store))
-        .where(
-            Product.is_deleted.is_(False),
-            Store.id == store_id,
-            Store.is_deleted.is_(False),
-            Store.approved.is_(True),
-        )
+        .where(Product.is_deleted.is_(False), Product.store_id == store_id)
         .order_by(Product.id.asc())
     )
     if cursor_id is not None:
@@ -318,15 +297,6 @@ async def list_store_products(
     if has_more:
         products = products[:limit]
     next_cursor = products[-1].id if products else None
-    if products:
-        store_data = StoreRes.model_validate(products[0].store)
-    else:
-        store_obj = await db.get(Store, store_id)
-        if not store_obj or store_obj.is_deleted or not store_obj.approved:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Store not found"
-            )
-        store_data = StoreRes.model_validate(store_obj)
     data = PaginatedMetadata[ProductResponse](
         items=[ProductResponse.model_validate(product) for product in products],
         cursor_pagination=CursorPaginatedResponse(
@@ -336,9 +306,9 @@ async def list_store_products(
     full_response = StandardResponse(
         status="success",
         message="products data",
-        data={"store": store_data, "products": data},
+        data=data,
     )
-    await cached(cache_key, full_response, ttl=7200)
+    await cached(key=cache_key, data=full_response, request=request, ttl=7200)
     logger.info(
         "products of store %s fetched successfully, cursor_id: %s, limit: %s",
         store_id,
@@ -348,7 +318,7 @@ async def list_store_products(
     return full_response
 
 
-async def search_product(seed, filters, search, search_value, page, limit, db):
+async def search_product(seed, filters, search, search_value, page, limit, db, request):
     offset = (page - 1) * limit
     if not search_value:
         logger.warning("user tried to execute an empty request")
@@ -361,9 +331,9 @@ async def search_product(seed, filters, search, search_value, page, limit, db):
             status_code=400, detail="search query contains no valid search terms"
         )
     ts_query_str = " & ".join(f"{word}:*" for word in formatted_words)
-    version = await cache_version("search_product_key")
+    version = await cache_version(key="search_product_key", request=request)
     cache_key = f"platform_product:{version}:{filters}:{search}:{ts_query_str}:{clean_search}:{page}:{limit}"
-    product_cache = await cache(cache_key)
+    product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for searched products")
         return StandardResponse(**product_cache)
@@ -430,15 +400,16 @@ async def search_product(seed, filters, search, search_value, page, limit, db):
     full_response = StandardResponse(
         status="success", message="products data", data=data
     )
-    await cached(cache_key, full_response, ttl=600)
+    await cached(key=cache_key, data=full_response, request=request, ttl=600)
     logger.info("global search for products returned data successfully")
     return full_response
 
 
 async def delete_one(
-    user_id, store_id, product_id, background_task, db, request, s3_Client
+    store_id, product_id, background_task, db, request, s3_Client, redis_client
 ):
-    await store_permission(user_id, store_id, request)
+    user_id = unique_id(request)
+    await store_permission(user_id, store_id, request, redis_client)
     try:
         stmt = (
             select(Product)
@@ -494,10 +465,16 @@ async def delete_one(
                 delete(VariantImage).where(VariantImage.variant_id.in_(variant_ids))
             )
         await db.commit()
-        background_task.add_task(product_version_invalidation, product_id)
-        background_task.add_task(product_variants_invalidation, product_id)
+        background_task.add_task(
+            product_version_invalidation, product_id=product_id, request=request
+        )
+        background_task.add_task(
+            product_variants_invalidation, product_id=product_id, request=request
+        )
         if variant_ids:
-            background_task.add_task(product_variant_invalidation, variant_ids)
+            background_task.add_task(
+                product_variant_invalidation, variant_id=variant_ids, request=request
+            )
         if files_to_delete:
             background_task.add_task(
                 clean_up,
