@@ -6,12 +6,15 @@ class Settings(BaseSettings):
     DB_NAME: str
     DB_USER: str
     InternalStoreAuth: str
+    InternalStoreAuth1: str
     ClientCredential: str
     ClientSecret: str
     Client_ID: str
     Audience: str
     Source: str
     Resource: str
+    ALGORITHM: str
+    SECRET_KEY: str
     DB_PASSWORD: str
     DB_HOST: str
     DB_PORT: int
