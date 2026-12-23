@@ -7,10 +7,58 @@ from app.utils.logger import get_logger
 from app.models import Inventory, ProductVariant
 from app.utils.s3_util import clean_up
 from app.database.config import settings
+from fastapi import Request
 import uuid
+import copy
+from app.atomic_commerce_platform.downstream_resource import store_permission
 from botocore.exceptions import ClientError
 
 logger = get_logger("helper")
+
+
+def user_role(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    return user["role"]
+
+
+def jwt_exp(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    return int(user["exp"])
+
+
+def user_jti(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    return user["jti"]
+
+
+def unique_id(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    return int(user["user_id"])
+
+
+def unique_name(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    return user["sub"]
+
+
+def deep_merge(d1, d2) -> dict:
+    result = copy.deepcopy(d1)
+    for k, v in d2.items():
+        if k in result and isinstance(result[k], dict) and isinstance(v, dict):
+            result[k] = deep_merge(result[k], v)
+        else:
+            result[k] = v
+    return result
 
 
 def detect_image_mime(data: bytes) -> str | None:
