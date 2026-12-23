@@ -20,8 +20,10 @@ from app.api.v1.schemas import (
 )
 from app.services import product_service
 from app.utils.s3_util import get_s3_client
+from app.utils.redis import get_redis_client
 from typing import Annotated
 from typing import Any
+from redis.asyncio import Redis
 
 router = APIRouter(prefix="/product", tags=["Products"])
 
@@ -29,15 +31,17 @@ DatabaseDep = Annotated[AsyncSession, Depends(get_db)]
 
 S3Dep = Annotated[Any, Depends(get_s3_client)]
 
+RedDep = Annotated[Redis, Depends(get_redis_client)]
+
 
 @router.post(
     "/add_product", response_model=StandardResponse, response_model_exclude_none=True
 )
 async def create_product(
-    user_id: int,
     request: Request,
     db: DatabaseDep,
     s3_client: S3Dep,
+    redis_client: RedDep,
     store_id: int = Form(...),
     sub_category_name: str = Form(...),
     primary_image: UploadFile = File(...),
@@ -45,7 +49,6 @@ async def create_product(
     product_description: str = Form(...),
 ):
     return await product_service.create(
-        user_id=user_id,
         primary_image=primary_image,
         store_id=store_id,
         sub_category_name=sub_category_name,
@@ -54,6 +57,7 @@ async def create_product(
         db=db,
         request=request,
         s3_Client=s3_client,
+        redis_client=redis_client,
     )
 
 
@@ -63,8 +67,10 @@ async def create_product(
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
-async def product_images_list(product_id: int, db: DatabaseDep):
-    return await product_service.view_product_pics(product_id=product_id, db=db)
+async def product_images_list(product_id: int, db: DatabaseDep, request: Request):
+    return await product_service.view_product_pics(
+        product_id=product_id, db=db, request=request
+    )
 
 
 @router.put(
@@ -73,8 +79,8 @@ async def product_images_list(product_id: int, db: DatabaseDep):
 async def product_change(
     request: Request,
     db: DatabaseDep,
-    user_id: int,
     s3_client: S3Dep,
+    redis_client: RedDep,
     store_id: int,
     product_id: int,
     background_task: BackgroundTasks,
@@ -83,7 +89,6 @@ async def product_change(
     product_description: str | None = Form(None),
 ):
     return await product_service.product_change(
-        user_id=user_id,
         store_id=store_id,
         product_id=product_id,
         primary_image=primary_image,
@@ -93,6 +98,7 @@ async def product_change(
         request=request,
         s3_Client=s3_client,
         background_tasks=background_task,
+        redis_client=redis_client,
     )
 
 
@@ -102,9 +108,19 @@ async def product_change(
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
-async def get_store_product(db: DatabaseDep, store_id: int, product_id: int):
+async def get_store_product(
+    db: DatabaseDep,
+    store_id: int,
+    product_id: int,
+    request: Request,
+    redis_client: RedDep,
+):
     return await product_service.store_product(
-        store_id=store_id, db=db, product_id=product_id
+        store_id=store_id,
+        db=db,
+        product_id=product_id,
+        request=request,
+        redis_client=redis_client,
     )
 
 
@@ -115,13 +131,20 @@ async def get_store_product(db: DatabaseDep, store_id: int, product_id: int):
     response_model_exclude_defaults=True,
 )
 async def store_products(
+    request: Request,
     db: DatabaseDep,
+    redis_client: RedDep,
     store_id: int,
     cursor_id: int | None = Query(None, ge=1),
     limit: int = Query(10, ge=1, le=100),
 ):
     return await product_service.list_store_products(
-        store_id=store_id, db=db, cursor_id=cursor_id, limit=limit
+        request=request,
+        store_id=store_id,
+        db=db,
+        cursor_id=cursor_id,
+        limit=limit,
+        redis_client=redis_client,
     )
 
 
@@ -132,6 +155,7 @@ async def store_products(
     response_model_exclude_defaults=True,
 )
 async def search(
+    request: Request,
     db: DatabaseDep,
     search_value: str,
     seed: float = 0.5,
@@ -148,6 +172,7 @@ async def search(
         page=page,
         limit=limit,
         db=db,
+        request=request,
     )
 
 
@@ -158,16 +183,16 @@ async def search(
 )
 async def delete_product(
     request: Request,
-    user_id: int,
     store_id: int,
     product_id: int,
     background_task: BackgroundTasks,
     db: DatabaseDep,
     s3_client: S3Dep,
+    redis_client: RedDep,
 ):
     return await product_service.delete_one(
-        user_id=user_id,
         store_id=store_id,
+        redis_client=redis_client,
         product_id=product_id,
         background_task=background_task,
         db=db,
