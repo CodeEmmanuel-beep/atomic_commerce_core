@@ -1,7 +1,6 @@
 import httpx
 from fastapi import HTTPException, Request
 from app.database.config import settings
-from app.utils.redis import redis_client
 import orjson
 import time
 from app.utils.logger import structured_logger
@@ -9,13 +8,13 @@ from app.utils.logger import structured_logger
 logger = structured_logger("token_mint")
 
 
-async def oauth_route(request: Request):
+async def oauth_route(request: Request, redis_client):
     client_ip = request.client.host if request.client else "unknown"
     path = f"{settings.DOMAIN_NAME.rstrip('/')}/platform_auth/issuer"
     payload = {
         "grant_type": settings.ClientCredential,
         "audience": settings.Resource,
-        "scope": "store:auth",
+        "scope": "store:verify store:auth user:auth",
     }
     try:
         start = time.perf_counter()
@@ -68,6 +67,7 @@ async def oauth_route(request: Request):
             extra={
                 "path": path,
                 "status_code": exc.response.status_code,
+                "response_body": response.text[:2000],
                 "source": settings.Source,
                 "audience": settings.Resource,
                 "client_ip": client_ip,
