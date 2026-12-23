@@ -4,12 +4,11 @@ import uuid
 import time
 from app.database.config import settings
 from app.utils.logger import structured_logger
-from app.utils.redis import redis_client
 
 logger = structured_logger("m2m_healthcheck")
 
 
-async def healthchecks(request: Request):
+async def healthchecks(request: Request, redis_client):
     path = f"{settings.DOMAIN_NAME.rstrip('/')}/healthcheck"
     correlation_id = str(uuid.uuid4())
     header = {"X-Request-ID": correlation_id}
@@ -51,6 +50,7 @@ async def healthchecks(request: Request):
                 "path": path,
                 "resource": settings.Resource,
                 "status_code": exc.response.status_code,
+                "response_body": response.text[:2000],
                 "correlation_id": correlation_id,
             },
         )
