@@ -67,9 +67,9 @@ async def create_product(
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
-async def product_images_list(product_id: int, db: DatabaseDep, request: Request):
+async def product_images_list(product_id: int, db: DatabaseDep,redis_client:RedDep, request: Request):
     return await product_service.view_product_pics(
-        product_id=product_id, db=db, request=request
+        product_id=product_id, db=db, request=request, redis_client=redis_client
     )
 
 
