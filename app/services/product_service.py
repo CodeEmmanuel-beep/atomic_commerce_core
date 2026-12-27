@@ -127,23 +127,24 @@ async def create(
     )
 
 
-async def view_product_pics(product_id, db, request):
+async def view_product_pics(product_id, db, request, redis_client):
     cache_key = f"product_image:{product_id}"
     product_image_cache = await cache(key=cache_key, request=request)
     if product_image_cache:
         logger.info("Cache hit for product_images")
         return StandardResponse(**product_image_cache)
+    store_id = (
+        await db.execute(select(Product.store_id).where(Product.id == product_id))
+    ).scalar_one_or_none()
+    await store_exist(store_id, request, redis_client)
     stmt = (
         select(VariantImage)
         .join(ProductVariant, VariantImage.variant_id == ProductVariant.id)
         .join(Product, ProductVariant.product_id == Product.id)
-        .join(Store, ProductVariant.store_id == Store.id)
         .where(
             ProductVariant.product_id == product_id,
             Product.is_deleted.is_(False),
-            Store.is_deleted.is_(False),
             ProductVariant.is_deleted.is_(False),
-            Store.approved.is_(True),
         )
     )
     p_image = (await db.execute(stmt)).scalars().all()
@@ -348,17 +349,9 @@ async def search_product(seed, filters, search, search_value, page, limit, db, r
     if filters not in order_map:
         raise HTTPException(status_code=400, detail="invalid filter")
     order = order_map[filters]
-    stmt = (
-        select(
-            Product,
-        )
-        .join(Store, Product.store_id == Store.id)
-        .where(
-            Store.approved.is_(True),
-            Store.is_deleted.is_(False),
-            Product.is_deleted.is_(False),
-        )
-    )
+    stmt = select(
+        Product,
+    ).where(Product.is_deleted.is_(False), Product.vendor_verified.is_(True))
     ranking = None
     if search == "product_name":
         ts_query = func.to_tsquery("english", ts_query_str)
@@ -381,7 +374,6 @@ async def search_product(seed, filters, search, search_value, page, limit, db, r
         await db.execute(select(func.count()).select_from(stmt.subquery()))
     ).scalar() or 0
     logger.info("total products querried %s", total)
-    stmt = stmt.options(selectinload(Product.store))
     if ranking is not None:
         ordering = (
             ranking.desc(),
