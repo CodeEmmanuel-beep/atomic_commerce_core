@@ -26,6 +26,7 @@ from app.utils.redis import (
     cache_version,
     cached,
     cache,
+    store_products_invalidation,
     product_version_invalidation,
     product_variants_invalidation,
     product_variant_invalidation,
@@ -102,6 +103,7 @@ async def create(
         )
         db.add(new_product)
         await db.commit()
+        await store_products_invalidation(store_id=store_id, request=request)
     except HTTPException:
         await db.rollback()
         if filename:
@@ -207,6 +209,7 @@ async def product_change(
             return Response(status_code=status.HTTP_204_NO_CONTENT)
         product.updated_by = user_id
         await db.commit()
+        await store_products_invalidation(store_id=store_id, request=request)
         if old_photo:
             await _cleanup(s3_Client, old_photo)
         logger.info("successfully updated product data")
@@ -235,13 +238,13 @@ async def product_change(
 
 
 async def store_product(db, store_id, product_id, request, redis_client):
-    await store_exist(store_id, request, redis_client)
     version = await cache_version(key=f"product_key:{product_id}", request=request)
     cache_key = f"product:{version}:{store_id}:{product_id}"
     product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for product %s in store: %s", product_id, store_id)
         return StandardResponse(**product_cache)
+    await store_exist(store_id, request, redis_client)
     stmt = (
         select(Product)
         .options(
@@ -278,13 +281,13 @@ async def store_product(db, store_id, product_id, request, redis_client):
 
 
 async def list_store_products(db, store_id, cursor_id, limit, request, redis_client):
-    await store_exist(store_id, request, redis_client)
     version = await cache_version(key=f"store_product_key:{store_id}", request=request)
     cache_key = f"store_product:{version}:{store_id}:{cursor_id}:{limit}"
     product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for products in store: %s", store_id)
         return StandardResponse(**product_cache)
+    await store_exist(store_id, request, redis_client)
     stmt = (
         select(Product)
         .where(Product.is_deleted.is_(False), Product.store_id == store_id)
@@ -433,6 +436,7 @@ async def delete_one(
                 product_id,
             )
             raise HTTPException(status_code=404, detail="product not found")
+        files_to_delete = None
         now = datetime.now(timezone.utc)
         product.is_deleted = True
         product.deleted_by = user_id
@@ -465,6 +469,7 @@ async def delete_one(
                 delete(VariantImage).where(VariantImage.variant_id.in_(variant_ids))
             )
         await db.commit()
+        await store_products_invalidation(store_id=store_id, request=request)
         background_task.add_task(
             product_version_invalidation, product_id=product_id, request=request
         )
