@@ -10,7 +10,6 @@ from app.database.config import settings
 from fastapi import Request
 import uuid
 import copy
-from app.atomic_commerce_platform.downstream_resource import store_permission
 from botocore.exceptions import ClientError
 
 logger = get_logger("helper")
