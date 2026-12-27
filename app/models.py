@@ -48,6 +48,7 @@ class Product(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    vendor_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     searchable_text: Mapped[str] = mapped_column(
         TSVECTOR,
         Computed(
@@ -71,6 +72,11 @@ class Product(Base):
             "category_id",
             "sub_category_id",
             postgresql_where=text("is_deleted IS False"),
+        ),
+        Index(
+            "idx_product_vendor",
+            "product_name",
+            postgresql_where=text("vendor_verified IS False"),
         ),
     )
     productvariants = relationship("ProductVariant", back_populates="product")
