@@ -62,12 +62,14 @@ async def create_product(
 
 
 @router.get(
-    "/view_product_images/{store_id}/{product_id}",
+    "/view_product_images/{product_id}",
     response_model=StandardResponse,
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
-async def product_images_list(product_id: int, db: DatabaseDep,redis_client:RedDep, request: Request):
+async def product_images_list(
+    product_id: int, db: DatabaseDep, redis_client: RedDep, request: Request
+):
     return await product_service.view_product_pics(
         product_id=product_id, db=db, request=request, redis_client=redis_client
     )
