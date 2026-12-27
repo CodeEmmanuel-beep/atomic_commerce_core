@@ -146,6 +146,8 @@ PUBLIC_PREFIX_PATHS = (
     "/core/openapi.json",
 )
 PUBLIC_EXACT_PATHS = (
+    "/category/get_category",
+    "/sub_category/get_sub_category",
     "/payment/webhook",
     "/healthcheck",
     "/core",
