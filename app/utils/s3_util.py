@@ -16,6 +16,10 @@ def get_s3_client(request: Request):
     return s3_client
 
 
+def get_public_url(filename):
+    return f"{settings.AWS_ENDPOINT_URL_S3}/{settings.BUCKET}/{filename}"
+
+
 async def clean_up(client, filenames, context_1, context_2):
     if isinstance(filenames, str):
         filenames = [filenames]
