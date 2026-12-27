@@ -100,6 +100,13 @@ async def cart_global_invalidation(store_id: int, request):
     return value
 
 
+async def store_products_invalidation(store_id: int, request):
+    redis = request.app.state.redis_client
+    value = await redis.incr(f"store_product_key:{store_id}")
+    await redis.expire(f"store_product_key:{store_id}", 9000)
+    return value
+
+
 async def member_global_invalidation(store_id: int, request):
     redis = request.app.state.redis_client
     value = await redis.incr(f"store_member_key:{store_id}")
