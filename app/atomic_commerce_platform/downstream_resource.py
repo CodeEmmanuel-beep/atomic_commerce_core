@@ -217,7 +217,7 @@ async def store_exist(store_id, request: Request, redis_client):
             response.raise_for_status()
             elapsed = time.perf_counter() - start
             logger.info(
-                "store permission check succeeded",
+                "store exist check succeeded",
                 extra={
                     "duration_ms": round(elapsed * 1000, 2),
                     "store_id": store_id,
