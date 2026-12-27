@@ -11,6 +11,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 import uuid
+from app.utils.s3_util import get_public_url
 
 T = TypeVar("T")
 
@@ -256,7 +257,7 @@ class ProductRes(BaseModel):
             return None
         if value.startswith(("http://", "https://")):
             return value
-        return get_public_url(value)
+        return get_public_url(value)  # type: ignore
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -278,7 +279,7 @@ class SingleProductResponse(BaseModel):
             return None
         if value.startswith(("http://", "https://")):
             return value
-        return get_public_url(value)
+        return get_public_url(value)  # type: ignore
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -299,7 +300,7 @@ class ProductResponse(BaseModel):
             return None
         if value.startswith(("http://", "https://")):
             return value
-        return get_public_url(value)
+        return get_public_url(value)  # type: ignore
 
     model_config = ConfigDict(from_attributes=True)
 
