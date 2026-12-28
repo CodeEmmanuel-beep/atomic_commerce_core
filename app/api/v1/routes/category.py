@@ -30,11 +30,14 @@ async def create_a_category(name: str, request: Request, db: DatabaseDep):
     response_model_exclude_defaults=True,
 )
 async def category_list(
+    request: Request,
     db: DatabaseDep,
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=100),
 ):
-    return await category_service.retrieve(db=db, page=page, limit=limit)
+    return await category_service.retrieve(
+        db=db, page=page, limit=limit, request=request
+    )
 
 
 @router.delete("/delete")
