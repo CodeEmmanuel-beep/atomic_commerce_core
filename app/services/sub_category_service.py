@@ -8,9 +8,10 @@ from app.api.v1.schemas import (
     PaginatedResponse,
     SubCategoryResponse,
 )
+from datetime import datetime, timezone
 from app.utils.redis import cache, cached
-from app.utils.helper import user_role, unique_id
 from sqlalchemy.exc import IntegrityError
+from app.utils.helper import unique_id, user_role
 
 logger = get_logger("sub_categories")
 
@@ -48,7 +49,7 @@ async def sub_category(category_id, name, db, request):
             "user: %s, tried duplicating sub_category name: %s", user_id, name
         )
         raise HTTPException(status_code=400, detail="sub_category name already exists")
-    sub_category = SubCategory(category_id=category_id, name=name)
+    sub_category = SubCategory(category_id=category_id, name=name, created_by=user_id)
     try:
         db.add(sub_category)
         await db.commit()
@@ -64,10 +65,10 @@ async def sub_category(category_id, name, db, request):
     return StandardResponse(status="success", message="sub_category created", data=None)
 
 
-async def retrieve(category_id, page, limit, db):
+async def retrieve(category_id, page, limit, db, request):
     offset = (page - 1) * limit
     cache_key = f"sub_categories:category_id={category_id}:page={page}:limit={limit}"
-    cached_data = await cache(cache_key)
+    cached_data = await cache(key=cache_key, request=request)
     if cached_data:
         logger.info(
             "Cache hit for sub_categories: category_id=%s, page=%s, limit=%s",
@@ -101,7 +102,7 @@ async def retrieve(category_id, page, limit, db):
     full_response = StandardResponse(
         status="success", message="sub_categories", data=data
     )
-    await cached(cache_key, full_response, ttl=86400)
+    await cached(key=cache_key, data=full_response, ttl=86400, request=request)
     logger.info(
         f"all categories fetched successfully page={page}, limit={limit}, total={total}"
     )
@@ -132,6 +133,8 @@ async def delete_sub_category(sub_category_id, db, request):
         )
         raise HTTPException(status_code=404, detail="sub category not found")
     data.is_deleted = True
+    data.deleted_by = user_id
+    data.deleted_at = datetime.now(timezone.utc)
     try:
         await db.commit()
     except IntegrityError:
