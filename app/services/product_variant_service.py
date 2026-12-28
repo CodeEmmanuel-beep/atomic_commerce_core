@@ -1,5 +1,5 @@
 from fastapi import HTTPException, status, Response
-from app.logs.logger import get_logger
+from app.utils.logger import get_logger
 from app.api.v1.schemas import (
     PaginatedMetadata,
     StandardResponse,
@@ -8,7 +8,6 @@ from app.api.v1.schemas import (
     ProductImageResponse,
 )
 from app.models import (
-    Store,
     Product,
     Inventory,
     ProductVariant,
@@ -28,30 +27,30 @@ from app.utils.redis import (
     cached,
     cache,
     product_version_invalidation,
+    store_products_invalidation,
 )
-from app.utils.helper import upload_photo_helper, deep_merge
-from app.utils.supabase_url import cleaned_up, get_public_url
+from app.utils.s3_util import clean_up
+from app.atomic_commerce_platform.downstream_resource import store_permission
+from app.utils.helper import upload_photo_helper, unique_id
 
-logger = get_logger("products")
+logger = get_logger("productvariants")
 
 
-async def create_v(
-    variant,
-    db,
-    request,
-    background_tasks,
-):
-    user_id = await store_auth(variant.store_id, db, request)
+async def create_v(variant, db, request, background_tasks, redis_client):
+    user_id = unique_id(request)
+    await store_permission(
+        store_id=variant.store_id,
+        user_id=user_id,
+        request=request,
+        redis_client=redis_client,
+    )
     clean_sku = variant.sku.lower().strip()
     if " " in clean_sku:
         raise HTTPException(status_code=400, detail="sku cannot contain spaces")
     stmt = select(
-        exists(
-            select(1).select_from(Store).join(Product, Product.store_id == Store.id)
-        ).where(
-            Store.id == variant.store_id,
+        exists(select(1).select_from(Product)).where(
+            Product.store_id == variant.store_id,
             Product.id == variant.product_id,
-            Store.is_deleted.is_(False),
             Product.is_deleted.is_(False),
         ),
         exists(select(1).select_from(ProductVariant)).where(
@@ -70,7 +69,7 @@ async def create_v(
         )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="store or product not found",
+            detail="product not found",
         )
     if store_sku:
         raise HTTPException(
@@ -96,8 +95,10 @@ async def create_v(
         await db.rollback()
         logger.exception("error while saving product variant data")
         raise HTTPException(status_code=500, detail="internal server error")
-    background_tasks.add_task(product_variants_invalidation, variant.product_id)
-    background_tasks.add_task(store_products_invalidation, variant.store_id)
+    background_tasks.add_task(
+        product_variants_invalidation, variant.product_id, request
+    )
+    background_tasks.add_task(product_version_invalidation, variant.product_id, request)
     logger.info(
         "product variant for product %s created successfully by user %s",
         variant.product_id,
@@ -108,25 +109,22 @@ async def create_v(
     )
 
 
-async def add_vimage(
-    variant_id,
-    store_id,
-    image,
-    db,
-    request,
-    get_supabase,
-):
-    user_id = await store_auth(store_id, db, request)
+async def add_vimage(variant_id, store_id, image, db, request, s3_client, redis_client):
+    user_id = unique_id(request)
+    await store_permission(
+        store_id=store_id,
+        user_id=user_id,
+        request=request,
+        redis_client=redis_client,
+    )
     stmt = (
         select(ProductVariant)
         .join(Product, ProductVariant.product_id == Product.id)
-        .join(Store, ProductVariant.store_id == Store.id)
         .where(
             ProductVariant.id == variant_id,
             ProductVariant.is_deleted.is_(False),
             Product.store_id == store_id,
             Product.is_deleted.is_(False),
-            Store.is_deleted.is_(False),
         )
         .with_for_update()
     )
@@ -152,7 +150,7 @@ async def add_vimage(
         )
         raise HTTPException(status_code=400, detail="maximum of 5 images allowed")
     filename = None
-    filename = await upload_photo_helper(image, request, get_supabase)
+    filename = await upload_photo_helper(image, request, s3_client)
     new_images = VariantImage(variant_id=variant_id, image=filename)
     try:
         db.add(new_images)
@@ -160,8 +158,8 @@ async def add_vimage(
     except IntegrityError:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
+            await clean_up(
+                s3_client,
                 filename,
                 context_1="error removing orphaned product images",
                 context_2="successfully removed orphaned product images",
@@ -171,8 +169,8 @@ async def add_vimage(
     except Exception:
         await db.rollback()
         if filename:
-            await cleaned_up(
-                get_supabase,
+            await clean_up(
+                s3_client,
                 filename,
                 context_1="error removing orphaned product images",
                 context_2="successfully removed orphaned product images",
@@ -187,9 +185,9 @@ async def add_vimage(
     )
 
 
-async def view_variant_photos(variant_id, db):
+async def view_variant_photos(variant_id, db, request):
     cache_key = f"variant_image:{variant_id}"
-    product_image_cache = await cache(cache_key)
+    product_image_cache = await cache(key=cache_key, request=request)
     if product_image_cache:
         logger.info("Cache hit for product_images")
         return StandardResponse(**product_image_cache)
@@ -197,12 +195,9 @@ async def view_variant_photos(variant_id, db):
         select(VariantImage)
         .join(ProductVariant, VariantImage.variant_id == ProductVariant.id)
         .join(Product, ProductVariant.product_id == Product.id)
-        .join(Store, ProductVariant.store_id == Store.id)
         .where(
             VariantImage.variant_id == variant_id,
-            Store.is_deleted.is_(False),
             Product.is_deleted.is_(False),
-            Store.approved.is_(True),
             ProductVariant.is_deleted.is_(False),
         )
     )
@@ -211,7 +206,7 @@ async def view_variant_photos(variant_id, db):
         raise HTTPException(status_code=404, detail="product images not found")
     data = [ProductImageResponse.model_validate(p) for p in p_image]
     response = StandardResponse(status="success", message="product_images", data=data)
-    await cached(cache_key, response, ttl=600)
+    await cached(key=cache_key, data=response, ttl=60, request=request)
     return response
 
 
