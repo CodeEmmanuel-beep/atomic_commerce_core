@@ -11,7 +11,7 @@ DatabaseDep = Annotated[AsyncSession, Depends(get_db)]
 
 
 @router.post(
-    "create_sub_category",
+    "/create_sub_category",
     response_model=StandardResponse,
     response_model_exclude_none=True,
 )
@@ -30,13 +30,14 @@ async def create_a_sub_category(
     response_model_exclude_defaults=True,
 )
 async def sub_category_list(
+    request: Request,
     db: DatabaseDep,
     category_id: int | None = None,
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=100),
 ):
     return await sub_category_service.retrieve(
-        category_id=category_id, db=db, page=page, limit=limit
+        category_id=category_id, db=db, page=page, limit=limit, request=request
     )
 
 
