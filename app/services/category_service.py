@@ -4,6 +4,7 @@ from app.api.v1.schemas import (
     PaginatedResponse,
     StandardResponse,
 )
+from datetime import datetime, timezone
 from app.models import Category
 from fastapi import HTTPException
 from sqlalchemy.orm import selectinload
@@ -39,12 +40,12 @@ async def category(name, request, db):
     if category_exists:
         logger.warning("user: %s, tried duplicating category name: %s", user_id, name)
         raise HTTPException(status_code=400, detail="category name already exists")
-    new_category = Category(name=name)
+    new_category = Category(name=name, created_by=user_id)
     try:
         db.add(new_category)
         await db.commit()
-    except IntegrityError:
-        logger.error("database error while creating category: name=%s", name)
+    except IntegrityError as e:
+        logger.error("database error while creating category: name=%s %s", name, str(e))
         await db.rollback()
         raise HTTPException(status_code=500, detail="database error")
     except Exception:
@@ -55,10 +56,10 @@ async def category(name, request, db):
     return StandardResponse(status="success", message="category created", data=None)
 
 
-async def retrieve(page, limit, db):
+async def retrieve(page, limit, db, request):
     offset = (page - 1) * limit
     cache_key = f"categories:page={page}:limit={limit}"
-    cached_data = await cache(cache_key)
+    cached_data = await cache(key=cache_key, request=request)
     if cached_data:
         logger.info("Cache hit for categories")
         return StandardResponse(**cached_data)
@@ -81,7 +82,7 @@ async def retrieve(page, limit, db):
         pagination=PaginatedResponse(page=page, limit=limit, total=total),
     )
     full_response = StandardResponse(status="success", message="categories", data=data)
-    await cached(cache_key, full_response, ttl=86400)
+    await cached(key=cache_key, data=full_response, ttl=86400, request=request)
     logger.info(
         f"all categories fetched successfully page={page}, limit={limit}, total={total}"
     )
@@ -115,8 +116,12 @@ async def delete_category(category_id, request, db):
             )
             raise HTTPException(status_code=404, detail="category not found")
         data.is_deleted = True
+        data.deleted_by = user_id
+        data.deleted_at = datetime.now(timezone.utc)
         for subcategory in data.sub_categories:
             subcategory.is_deleted = True
+            subcategory.deleted_by = user_id
+            subcategory.deleted_at = datetime.now(timezone.utc)
         await db.commit()
     except HTTPException:
         await db.rollback()
