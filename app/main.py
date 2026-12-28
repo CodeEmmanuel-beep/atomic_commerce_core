@@ -141,10 +141,12 @@ PUBLIC_PREFIX_PATHS = (
     "/product/store_product",
     "/product/search_products",
     "/product/store_products_list",
+    "/product_variant/view_product_variant_images",
     "/core/docs",
     "/core/redoc",
     "/core/openapi.json",
 )
+
 PUBLIC_EXACT_PATHS = (
     "/category/get_category",
     "/sub_category/get_sub_category",
