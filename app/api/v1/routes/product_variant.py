@@ -17,15 +17,18 @@ from app.api.v1.schemas import (
     AddSwapEnum,
 )
 from app.services import product_variant_service
-from app.utils.supabase_url import _supabase
-from typing import Annotated
-from supabase import AsyncClient
+from typing import Annotated, Any
+from redis.asyncio import Redis
+from app.utils.redis import get_redis_client
+from app.utils.s3_util import get_s3_client
 
 router = APIRouter(prefix="/product_variant", tags=["Product Variants"])
 
 DatabaseDep = Annotated[AsyncSession, Depends(get_db)]
 
-SupabaseDep = Annotated[AsyncClient, Depends(_supabase)]
+S3Dep = Annotated[Any, Depends(get_s3_client)]
+
+RedDep = Annotated[Redis, Depends(get_redis_client)]
 
 
 @router.post(
@@ -36,6 +39,7 @@ SupabaseDep = Annotated[AsyncClient, Depends(_supabase)]
 async def create_product_variant(
     request: Request,
     db: DatabaseDep,
+    redis_client: RedDep,
     background_task: BackgroundTasks,
     variant: ProductVariantRequest,
 ):
@@ -44,6 +48,7 @@ async def create_product_variant(
         db=db,
         request=request,
         background_tasks=background_task,
+        redis_client=redis_client,
     )
 
 
@@ -55,7 +60,8 @@ async def create_product_variant(
 async def upload_variant_images(
     request: Request,
     db: DatabaseDep,
-    get_supabase: SupabaseDep,
+    s3_client: S3Dep,
+    redis_client: RedDep,
     store_id: int,
     variant_id: int,
     image: UploadFile = File(...),
@@ -66,7 +72,8 @@ async def upload_variant_images(
         variant_id=variant_id,
         db=db,
         request=request,
-        get_supabase=get_supabase,
+        s3_client=s3_client,
+        redis_client=redis_client,
     )
 
 
@@ -76,9 +83,11 @@ async def upload_variant_images(
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
-async def product_variant_images_list(variant_id: int, db: DatabaseDep):
+async def product_variant_images_list(
+    variant_id: int, db: DatabaseDep, request: Request
+):
     return await product_variant_service.view_variant_photos(
-        variant_id=variant_id, db=db
+        request=request, variant_id=variant_id, db=db
     )
 
 
@@ -141,7 +150,7 @@ async def delete_image(
     variant_id: int,
     image_id: int,
     db: DatabaseDep,
-    get_supabase: SupabaseDep,
+    get_supabase: str,
 ):
     return await product_variant_service.delete_image(
         store_id=store_id,
@@ -164,7 +173,7 @@ async def delete_product_variant(
     variant_id: int,
     background_task: BackgroundTasks,
     db: DatabaseDep,
-    get_supabase: SupabaseDep,
+    get_supabase: str,
 ):
     return await product_variant_service.delete_one_variant(
         store_id=store_id,
