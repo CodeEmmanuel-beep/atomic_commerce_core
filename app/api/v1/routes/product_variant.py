@@ -99,6 +99,7 @@ async def product_variant_images_list(
 async def product_variant_change(
     request: Request,
     db: DatabaseDep,
+    redis_client: RedDep,
     variant: ProductVariantRequest,
     background_task: BackgroundTasks,
     edit_mode: AddSwapEnum = Query(AddSwapEnum.add),
@@ -109,33 +110,55 @@ async def product_variant_change(
         db=db,
         request=request,
         background_tasks=background_task,
+        redis_client=redis_client,
     )
 
 
 @router.get(
-    "/get_variant/{variant_id}",
+    "/get_variant/{store_id}/{variant_id}",
     response_model=StandardResponse[ProductVariantResponse],
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
-async def get_product_variant(db: DatabaseDep, variant_id: int):
-    return await product_variant_service.product_variant(db=db, variant_id=variant_id)
+async def get_product_variant(
+    request: Request,
+    db: DatabaseDep,
+    redis_client: RedDep,
+    store_id: int,
+    variant_id: int,
+):
+    return await product_variant_service.product_variant(
+        request=request,
+        db=db,
+        redis_client=redis_client,
+        store_id=store_id,
+        variant_id=variant_id,
+    )
 
 
 @router.get(
-    "/product_variants_list/{product_id}",
+    "/product_variants_list/{store_id}/{product_id}",
     response_model=StandardResponse[PaginatedMetadata[ProductVariantResponse]],
     response_model_exclude_none=True,
     response_model_exclude_defaults=True,
 )
 async def get_product_variants(
+    request: Request,
+    redis_client: RedDep,
     db: DatabaseDep,
+    store_id: int,
     product_id: int,
     cursor_id: int | None = Query(None, ge=1),
     limit: int = Query(10, ge=1, le=100),
 ):
     return await product_variant_service.list_product_variants(
-        product_id=product_id, db=db, cursor_id=cursor_id, limit=limit
+        store_id=store_id,
+        request=request,
+        redis_client=redis_client,
+        product_id=product_id,
+        db=db,
+        cursor_id=cursor_id,
+        limit=limit,
     )
 
 
@@ -150,7 +173,8 @@ async def delete_image(
     variant_id: int,
     image_id: int,
     db: DatabaseDep,
-    get_supabase: str,
+    s3_client: S3Dep,
+    redis_client: RedDep,
 ):
     return await product_variant_service.delete_image(
         store_id=store_id,
@@ -158,7 +182,8 @@ async def delete_image(
         image_id=image_id,
         db=db,
         request=request,
-        get_supabase=get_supabase,
+        s3_client=s3_client,
+        redis_client=redis_client,
     )
 
 
@@ -173,13 +198,15 @@ async def delete_product_variant(
     variant_id: int,
     background_task: BackgroundTasks,
     db: DatabaseDep,
-    get_supabase: str,
+    s3_client: S3Dep,
+    redis_client: RedDep,
 ):
     return await product_variant_service.delete_one_variant(
+        redis_client=redis_client,
         store_id=store_id,
         variant_id=variant_id,
         background_task=background_task,
         db=db,
         request=request,
-        get_supabase=get_supabase,
+        s3_client=s3_client,
     )
