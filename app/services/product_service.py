@@ -127,15 +127,12 @@ async def create(
     )
 
 
-async def view_product_pics(product_id, db, request, redis_client):
+async def view_product_pics(store_id, product_id, db, request, redis_client):
     cache_key = f"product_image:{product_id}"
     product_image_cache = await cache(key=cache_key, request=request)
     if product_image_cache:
         logger.info("Cache hit for product_images")
         return StandardResponse(**product_image_cache)
-    store_id = (
-        await db.execute(select(Product.store_id).where(Product.id == product_id))
-    ).scalar_one_or_none()
     await store_exist(store_id, request, redis_client)
     stmt = (
         select(VariantImage)
@@ -428,14 +425,16 @@ async def delete_one(
                 product_id,
             )
             raise HTTPException(status_code=404, detail="product not found")
-        files_to_delete = None
+        files_to_delete = []
         now = datetime.now(timezone.utc)
         product.is_deleted = True
         product.deleted_by = user_id
         product.deleted_at = now
         if product.productvariants:
             for variant in product.productvariants:
-                files_to_delete = [v.image for v in variant.vimage if v and v.image]
+                files_to_delete.extend(
+                    [v.image for v in variant.vimage if v and v.image]
+                )
         rows = await db.execute(
             update(ProductVariant)
             .where(
