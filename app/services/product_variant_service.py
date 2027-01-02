@@ -27,11 +27,13 @@ from app.utils.redis import (
     cached,
     cache,
     product_version_invalidation,
-    store_products_invalidation,
 )
-from app.utils.s3_util import clean_up
-from app.atomic_commerce_platform.downstream_resource import store_permission
-from app.utils.helper import upload_photo_helper, unique_id
+from app.utils.s3_util import clean_up, get_public_url
+from app.atomic_commerce_platform.downstream_resource import (
+    store_permission,
+    store_exist,
+)
+from app.utils.helper import upload_photo_helper, unique_id, deep_merge
 
 logger = get_logger("productvariants")
 
@@ -150,7 +152,7 @@ async def add_vimage(variant_id, store_id, image, db, request, s3_client, redis_
         )
         raise HTTPException(status_code=400, detail="maximum of 5 images allowed")
     filename = None
-    filename = await upload_photo_helper(image, request, s3_client)
+    filename = await upload_photo_helper(s3_client, image, user_id)
     new_images = VariantImage(variant_id=variant_id, image=filename)
     try:
         db.add(new_images)
@@ -161,10 +163,10 @@ async def add_vimage(variant_id, store_id, image, db, request, s3_client, redis_
             await clean_up(
                 s3_client,
                 filename,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
+                context_1="error removing orphaned product variant image",
+                context_2="successfully removed orphaned product variant image",
             )
-        logger.error("database error occurred while uploading product images")
+        logger.error("database error occurred while uploading product variant image")
         raise HTTPException(status_code=400, detail="database error")
     except Exception:
         await db.rollback()
@@ -172,10 +174,10 @@ async def add_vimage(variant_id, store_id, image, db, request, s3_client, redis_
             await clean_up(
                 s3_client,
                 filename,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
+                context_1="error removing orphaned product variant image",
+                context_2="successfully removed orphaned product variant image",
             )
-        logger.exception("error occurred while uploading product images")
+        logger.exception("error occurred while uploading product variant image")
         raise HTTPException(status_code=500, detail="internal server error")
     logger.info("image for product variant %s uploaded successfully", variant_id)
     return StandardResponse(
@@ -203,15 +205,22 @@ async def view_variant_photos(variant_id, db, request):
     )
     p_image = (await db.execute(stmt)).scalars().all()
     if not p_image:
-        raise HTTPException(status_code=404, detail="product images not found")
+        raise HTTPException(status_code=404, detail="product variant image not found")
     data = [ProductImageResponse.model_validate(p) for p in p_image]
-    response = StandardResponse(status="success", message="product_images", data=data)
+    response = StandardResponse(
+        status="success", message="product variant images", data=data
+    )
     await cached(key=cache_key, data=response, ttl=60, request=request)
     return response
 
 
-async def delete_image(store_id, variant_id, image_id, db, request, get_supabase):
-    user_id = await store_auth(store_id, db, request)
+async def delete_image(
+    store_id, variant_id, image_id, db, request, s3_client, redis_client
+):
+    user_id = unique_id(request)
+    await store_permission(
+        store_id=store_id, user_id=user_id, request=request, redis_client=redis_client
+    )
     delete_img = (
         await db.execute(
             select(VariantImage)
@@ -244,8 +253,8 @@ async def delete_image(store_id, variant_id, image_id, db, request, get_supabase
         logger.exception("error while deleting product variant image")
         raise HTTPException(status_code=500, detail="internal server error")
     if filename:
-        await cleaned_up(
-            get_supabase,
+        await clean_up(
+            s3_client,
             filename,
             context_1="error removing orphaned product variant image",
             context_2="successfully removed orphaned product variant image",
@@ -257,13 +266,15 @@ async def delete_image(store_id, variant_id, image_id, db, request, get_supabase
 
 
 async def variant_change(
-    edit_mode,
-    variant,
-    db,
-    request,
-    background_tasks,
+    edit_mode, variant, db, request, background_tasks, redis_client
 ):
-    user_id = await store_auth(variant.store_id, db, request)
+    user_id = unique_id(request)
+    await store_permission(
+        store_id=variant.store_id,
+        user_id=user_id,
+        request=request,
+        redis_client=redis_client,
+    )
     clean_sku = None
     if variant.sku:
         clean_sku = variant.sku.lower().strip()
@@ -281,13 +292,11 @@ async def variant_change(
                 ),
             )
             .join(Product, ProductVariant.product_id == Product.id)
-            .join(Store, ProductVariant.store_id == Store.id)
             .where(
                 ProductVariant.store_id == variant.store_id,
                 ProductVariant.is_deleted.is_(False),
                 Product.is_deleted.is_(False),
                 ProductVariant.id == variant.id,
-                Store.is_deleted.is_(False),
             )
             .with_for_update(of=ProductVariant)
         )
@@ -342,40 +351,37 @@ async def variant_change(
         await db.rollback()
         logger.exception("error occurred while updating product data")
         raise HTTPException(status_code=500, detail="internal server error")
-    background_tasks.add_task(cart_global_invalidation, variant.store_id)
-    background_tasks.add_task(order_global_invalidation, variant.store_id)
-    background_tasks.add_task(product_version_invalidation, variant.product_id)
-    background_tasks.add_task(product_variant_invalidation, variant.id)
-    background_tasks.add_task(product_variants_invalidation, variant.product_id)
+    background_tasks.add_task(cart_global_invalidation, variant.store_id, request)
+    background_tasks.add_task(order_global_invalidation, variant.store_id, request)
+    background_tasks.add_task(product_version_invalidation, variant.product_id, request)
+    background_tasks.add_task(product_variant_invalidation, variant.id, request)
+    background_tasks.add_task(
+        product_variants_invalidation, variant.product_id, request
+    )
     logger.info("user %s edited product variant %s successfully", user_id, variant.id)
     return StandardResponse(
         status="success", message="product variant updated successfully", data=None
     )
 
 
-async def product_variant(
-    db,
-    variant_id,
-):
-    version = await cache_version(f"variant_key:{variant_id}")
+async def product_variant(db, store_id, variant_id, request, redis_client):
+    version = await cache_version(key=f"variant_key:{variant_id}", request=request)
     cache_key = f"variant:{version}:{variant_id}"
-    product_cache = await cache(cache_key)
+    product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for product variant %s", variant_id)
         return StandardResponse(**product_cache)
+    await store_exist(store_id=store_id, request=request, redis_client=redis_client)
     stmt = (
         select(ProductVariant)
         .join(Product, ProductVariant.product_id == Product.id)
-        .join(Store, ProductVariant.store_id == Store.id)
         .options(
             selectinload(ProductVariant.vimage), selectinload(ProductVariant.inventory)
         )
         .where(
             ProductVariant.is_deleted.is_(False),
             ProductVariant.id == variant_id,
-            Store.is_deleted.is_(False),
             Product.is_deleted.is_(False),
-            Store.approved.is_(True),
         )
     )
     product_variant = (await db.execute(stmt)).scalar_one_or_none()
@@ -398,7 +404,7 @@ async def product_variant(
     full_response = StandardResponse(
         status="success", message="product variant data", data=data
     )
-    await cached(cache_key, full_response, ttl=7200)
+    await cached(key=cache_key, data=full_response, ttl=7200, request=request)
     logger.info(
         "product variant %s fetched successfully",
         variant_id,
@@ -408,28 +414,31 @@ async def product_variant(
 
 async def list_product_variants(
     db,
+    store_id,
     product_id,
+    request,
     cursor_id,
+    redis_client,
     limit,
 ):
-    version = await cache_version(f"product_variant_key:{product_id}")
+    version = await cache_version(
+        key=f"product_variant_key:{product_id}", request=request
+    )
     cache_key = f"product_variants:{version}:{product_id}:{cursor_id}:{limit}"
-    product_cache = await cache(cache_key)
+    product_cache = await cache(key=cache_key, request=request)
     if product_cache:
         logger.info("Cache hit for product variants of product: %s", product_id)
         return StandardResponse(**product_cache)
+    await store_exist(store_id, request, redis_client)
     stmt = (
         select(ProductVariant)
         .join(Product, ProductVariant.product_id == Product.id)
-        .join(Store, ProductVariant.store_id == Store.id)
         .options(
             selectinload(ProductVariant.vimage), selectinload(ProductVariant.inventory)
         )
         .where(
             ProductVariant.is_deleted.is_(False),
             Product.is_deleted.is_(False),
-            Store.is_deleted.is_(False),
-            Store.approved.is_(True),
             ProductVariant.product_id == product_id,
         )
         .order_by(ProductVariant.id.asc())
@@ -469,7 +478,7 @@ async def list_product_variants(
         message="product variants data",
         data=data,
     )
-    await cached(cache_key, full_response, ttl=7200)
+    await cached(key=cache_key, data=full_response, ttl=7200, request=request)
     logger.info(
         "variants of prouct %s fetched successfully, cursor_id: %s, limit: %s",
         product_id,
@@ -480,9 +489,15 @@ async def list_product_variants(
 
 
 async def delete_one_variant(
-    store_id, variant_id, background_task, db, request, get_supabase
+    store_id, variant_id, background_task, db, request, s3_client, redis_client
 ):
-    user_id = await store_auth(store_id, db, request)
+    user_id = unique_id(request)
+    await store_permission(
+        store_id=store_id,
+        user_id=user_id,
+        request=request,
+        redis_client=redis_client,
+    )
     try:
         stmt = (
             select(ProductVariant)
@@ -523,18 +538,18 @@ async def delete_one_variant(
             )
         )
         await db.commit()
-        background_task.add_task(cart_global_invalidation, store_id)
-        background_task.add_task(order_global_invalidation, store_id)
-        background_task.add_task(product_version_invalidation, product_id)
-        background_task.add_task(product_variants_invalidation, product_id)
-        background_task.add_task(product_variant_invalidation, variant_id)
+        background_task.add_task(cart_global_invalidation, store_id, request)
+        background_task.add_task(order_global_invalidation, store_id, request)
+        background_task.add_task(product_version_invalidation, product_id, request)
+        background_task.add_task(product_variants_invalidation, product_id, request)
+        background_task.add_task(product_variant_invalidation, variant_id, request)
         if files_to_delete:
             background_task.add_task(
-                cleaned_up,
-                get_supabase,
+                clean_up,
+                s3_client,
                 files_to_delete,
-                context_1="error removing orphaned product images",
-                context_2="successfully removed orphaned product images",
+                context_1="error removing orphaned product variant images",
+                context_2="successfully removed orphaned product variant images",
             )
     except HTTPException:
         await db.rollback()
